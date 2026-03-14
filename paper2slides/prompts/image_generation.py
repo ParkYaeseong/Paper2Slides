@@ -124,6 +124,7 @@ SLIDE_COMMON_STYLE_RULES = """IF the slide has figures/tables: focus on them as 
 
 # Common rules for posters (appended to custom style_hints)
 POSTER_COMMON_STYLE_RULES = """IF the poster has figures/tables: focus on them as the main visual content, polish them to fit the style."""
+POSTER_SAFE_AREA_HINT = "IMPORTANT: Keep all visual elements within a safe area. Leave at least 5% empty margin on all sides. No text, charts, or figures should touch or cross the edges."
 
 # General hints
 VISUALIZATION_HINTS = """Visualization:

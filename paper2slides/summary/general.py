@@ -47,6 +47,13 @@ Output format:
 [Tables, figures, formulas with full descriptions]"""
 
 
+def _token_param_for_model(model: str, max_tokens: int) -> dict:
+    normalized = (model or "").lower()
+    if normalized.startswith(("gpt-5", "o1", "o3", "o4")):
+        return {"max_completion_tokens": max_tokens}
+    return {"max_tokens": max_tokens}
+
+
 def merge_answers(
     rag_results: List[RAGQueryResult],
     clean_refs: bool = True,
@@ -108,7 +115,7 @@ async def extract_general(
     response = llm_client.chat.completions.create(
         model=model,
         messages=[{"role": "user", "content": prompt}],
-        max_tokens=8000,
+        **_token_param_for_model(model, 8000),
     )
     
     content = response.choices[0].message.content or ""

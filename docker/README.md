@@ -57,6 +57,11 @@ DEEPSEEK_API_KEY=your_deepseek_api_key_here
 # Gemini API Key (for image generation)
 GEMINI_API_KEY=your_gemini_api_key_here
 
+# KBF SSO (optional for protected multi-user deployment)
+PAPER2SLIDES_OIDC_ISSUER=https://sso.k-biofoundrycopilot.duckdns.org/realms/kbf
+PAPER2SLIDES_OIDC_CLIENT_ID=paper2slides
+PAPER2SLIDES_SESSION_SECRET=replace_with_long_random_secret
+
 # Other settings
 # ...
 ```

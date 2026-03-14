@@ -124,8 +124,8 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
         <div 
           className={`relative border-2 border-dashed rounded-2xl px-6 py-4 transition-all ${
             isDragging 
-              ? 'border-purple-400 bg-purple-50 dark:bg-purple-900/20' 
-              : 'border-gray-300 dark:border-gray-700 hover:border-purple-300 dark:hover:border-purple-600'
+              ? 'border-blue-400 bg-blue-50 dark:bg-blue-900/20' 
+              : 'border-gray-300 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600'
           }`}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
@@ -145,8 +145,8 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
                     disabled={isLoading}
                     className="flex items-center gap-4 flex-1 text-left disabled:opacity-50 disabled:cursor-not-allowed hover:opacity-80 transition-opacity"
                   >
-                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-purple-100 to-pink-100 dark:from-purple-900/30 dark:to-pink-900/30 flex items-center justify-center flex-shrink-0">
-                      <Upload className="w-6 h-6 text-purple-600 dark:text-purple-400" />
+                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-100 to-sky-100 dark:from-blue-900/30 dark:to-sky-900/30 flex items-center justify-center flex-shrink-0">
+                      <Upload className="w-6 h-6 text-blue-600 dark:text-blue-400" />
                     </div>
                     <div>
                       <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
@@ -166,7 +166,7 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
                 disabled={isLoading || !canSend}
                 className={`px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-md hover:shadow-lg disabled:cursor-not-allowed flex-shrink-0 ${
                   canSend && !isLoading
-                    ? 'bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white'
+                    ? 'bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white'
                     : 'bg-gray-200 dark:bg-gray-800 text-gray-400'
                 }`}
                 title="Generate"
@@ -191,9 +191,9 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
                 {selectedFiles.map((file, index) => (
                   <div
                     key={index}
-                    className="group flex items-center gap-2 px-3 py-1.5 bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-700 rounded-lg text-xs"
+                    className="group flex items-center gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700 rounded-lg text-xs"
                   >
-                    <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 flex-shrink-0" />
+                    <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
                     <span className="text-gray-900 dark:text-gray-100 truncate max-w-[150px]" title={file.name}>
                       {file.name}
                     </span>
@@ -201,7 +201,7 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
                       <button
                         type="button"
                         onClick={() => openPreview(file)}
-                        className="w-5 h-5 flex items-center justify-center rounded hover:bg-purple-100 dark:hover:bg-purple-900/30 text-gray-500 dark:text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity"
+                        className="w-5 h-5 flex items-center justify-center rounded hover:bg-blue-100 dark:hover:bg-blue-900/30 text-gray-500 dark:text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity"
                         title="Preview"
                       >
                         <Eye className="w-3 h-3" />
@@ -236,7 +236,7 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
           >
             {/* Modal Header */}
             <div className="flex items-center gap-4 px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-purple-500 via-pink-500 to-purple-600 flex items-center justify-center shadow-lg">
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 via-sky-500 to-blue-600 flex items-center justify-center shadow-lg">
                 <FileText className="w-6 h-6 text-white" />
               </div>
               <div className="flex-1 min-w-0">
@@ -259,7 +259,7 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center h-[40vh] text-center">
-                  <div className="w-28 h-28 rounded-3xl bg-gradient-to-br from-purple-500 via-pink-500 to-purple-600 flex items-center justify-center mb-6 shadow-xl">
+                  <div className="w-28 h-28 rounded-3xl bg-gradient-to-br from-blue-500 via-sky-500 to-blue-600 flex items-center justify-center mb-6 shadow-xl">
                     <FileText className="w-14 h-14 text-white" />
                   </div>
                   <h4 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
@@ -286,7 +286,7 @@ const MessageInput = ({ onSendMessage, isLoading, outputType, style, preSelected
             <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
               <button
                 onClick={closePreview}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-medium transition-all"
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white font-medium transition-all"
               >
                 Close
               </button>

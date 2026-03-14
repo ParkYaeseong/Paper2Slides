@@ -6,14 +6,18 @@ import sys
 import uuid
 import asyncio
 import logging
+import json
+import hashlib
+from datetime import datetime
+from collections import deque
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, File, UploadFile, Form, HTTPException, BackgroundTasks
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +26,9 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+# Ensure .env is loaded for both fast and RAG modes
+load_dotenv(dotenv_path=PROJECT_ROOT / "paper2slides" / ".env", override=False)
+
 # Import paper2slides functions
 from paper2slides.core import (
     run_pipeline, get_base_dir, get_config_dir,
@@ -29,12 +36,29 @@ from paper2slides.core import (
 )
 from paper2slides.utils.path_utils import get_project_name
 from paper2slides.utils import setup_logging
+from api.auth import account_console_url
+from api.auth import claims_to_user
+from api.auth import exchange_oidc_code
+from api.auth import get_oidc_discovery
+from api.auth import issue_session_cookie
+from api.auth import load_oidc_settings
+from api.auth import load_session_secret
+from api.auth import load_session_ttl_s
+from api.auth import verify_oidc_token
+from api.auth import verify_session_cookie
+from api.session_access import has_session_access
+from api.session_access import read_session_metadata
+from api.session_access import write_session_metadata
 
 # Configuration - use project root directories
 UPLOAD_DIR = PROJECT_ROOT / "sources" / "uploads"
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+OIDC = load_oidc_settings()
+SESSION_COOKIE_NAME = "paper2slides_session"
+SESSION_SECRET = load_session_secret()
+SESSION_TTL_S = load_session_ttl_s()
 
 app = FastAPI(title="Paper2Slides API", version="1.0.0")
 
@@ -46,6 +70,8 @@ class SessionManager:
     def __init__(self):
         self.running_session = None
         self.cancelled_sessions = set()  # Track cancelled session IDs
+        self.queue = deque()
+        self.queued_sessions = set()
         self.lock = asyncio.Lock()
     
     async def start_session(self, session_id: str) -> bool:
@@ -82,21 +108,220 @@ class SessionManager:
         """Get the currently running session ID"""
         return self.running_session
 
+    async def enqueue_job(self, job: dict) -> bool:
+        """Queue a job to run after the current session finishes."""
+        async with self.lock:
+            session_id = job.get("session_id")
+            if not session_id or session_id in self.queued_sessions:
+                return False
+            self.queue.append(job)
+            self.queued_sessions.add(session_id)
+            return True
+
+    async def reserve_next_job(self) -> Optional[dict]:
+        """Reserve the next queued job and mark it as running."""
+        async with self.lock:
+            if self.running_session is not None or not self.queue:
+                return None
+            job = self.queue.popleft()
+            session_id = job.get("session_id")
+            if session_id:
+                self.queued_sessions.discard(session_id)
+                self.running_session = session_id
+            return job
+
+    async def is_queued(self, session_id: str) -> bool:
+        async with self.lock:
+            return session_id in self.queued_sessions
+
+    async def get_queue_position(self, session_id: str) -> Optional[int]:
+        async with self.lock:
+            for idx, job in enumerate(self.queue, start=1):
+                if job.get("session_id") == session_id:
+                    return idx
+        return None
+
+
+def _state_timestamp(state: dict, path: Path) -> Optional[datetime]:
+    """Pick a comparable timestamp for a state.json file."""
+    ts_str = state.get("updated_at") or state.get("created_at")
+    if ts_str:
+        try:
+            return datetime.fromisoformat(ts_str)
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime)
+    except Exception:
+        return None
+
+
+def _hash_file(path: Path) -> str:
+    """Return SHA-256 hex digest for a file."""
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _get_supported_extensions() -> set:
+    """Return supported document extensions for uploads."""
+    try:
+        from paper2slides.rag.config import BatchConfig
+        extensions = {ext.lower() for ext in BatchConfig().supported_file_extensions}
+    except Exception:
+        # Fallback to a conservative default if config import fails
+        extensions = {".pdf", ".md", ".txt"}
+    # Accept common markdown extension used by the UI
+    extensions.add(".markdown")
+    return extensions
+
+
+def _filter_supported_uploads(files: List[dict]) -> List[dict]:
+    """Filter uploaded file metadata to only supported document types."""
+    supported_exts = _get_supported_extensions()
+    return [
+        f for f in files
+        if Path(f.get("filename", "")).suffix.lower() in supported_exts
+    ]
+
+
+def _list_supported_session_files(session_dir: Path) -> List[Path]:
+    """List supported document files in a session directory."""
+    supported_exts = _get_supported_extensions()
+    return sorted(
+        [
+            p for p in session_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in supported_exts
+        ],
+        key=lambda p: p.name,
+    )
+
+
+def _find_latest_state_for_session(base_dirs: List[Path], session_id: str):
+    """Find the latest state.json matching a session_id across base dirs."""
+    best_state = None
+    best_path = None
+    best_time = None
+
+    for base_dir in base_dirs:
+        if not base_dir.exists():
+            continue
+        for state_file_path in base_dir.rglob("state.json"):
+            if not state_file_path.is_file():
+                continue
+            try:
+                with open(state_file_path, "r") as f:
+                    current_state = json.load(f)
+            except Exception:
+                continue
+
+            if current_state.get("session_id") != session_id:
+                continue
+
+            ts = _state_timestamp(current_state, state_file_path)
+            if ts is None:
+                if best_state is None:
+                    best_state = current_state
+                    best_path = state_file_path
+                continue
+
+            if best_time is None or ts > best_time:
+                best_time = ts
+                best_state = current_state
+                best_path = state_file_path
+
+    return best_state, best_path
+
 session_manager = SessionManager()
+
+
+def _auth_enabled() -> bool:
+    return OIDC is not None
+
+
+def _get_request_user(request: Request) -> Optional[dict]:
+    if not _auth_enabled():
+        return None
+    token = str(request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if not token:
+        return None
+    return verify_session_cookie(SESSION_SECRET, token)
+
+
+def get_current_user(request: Request) -> Optional[dict]:
+    if not _auth_enabled():
+        return None
+    user = _get_request_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def _set_session_cookie(response: Response, user: dict) -> None:
+    token = issue_session_cookie(SESSION_SECRET, user, ttl_s=SESSION_TTL_S)
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=True,
+        max_age=SESSION_TTL_S,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+
+
+def _require_session_dir(session_id: str) -> Path:
+    session_dir = UPLOAD_DIR / session_id
+    if not session_dir.exists() or not session_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+    return session_dir
+
+
+def _require_session_access(session_id: str, user: Optional[dict]) -> Path:
+    session_dir = _require_session_dir(session_id)
+    if not _auth_enabled():
+        return session_dir
+    metadata = read_session_metadata(session_dir)
+    if not has_session_access(metadata, user):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return session_dir
+
+
+def _user_can_access_session(session_id: Optional[str], user: Optional[dict]) -> bool:
+    if not session_id:
+        return False
+    session_dir = UPLOAD_DIR / session_id
+    if not session_dir.exists() or not session_dir.is_dir():
+        return bool(user and str(user.get("role") or "") == "admin")
+    if not _auth_enabled():
+        return True
+    metadata = read_session_metadata(session_dir)
+    return has_session_access(metadata, user)
 
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000", "http://127.0.0.1:5173"],  # Vite default ports
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:5173",
+        "https://paper2slides.k-biofoundrycopilot.duckdns.org",
+        "https://k-biofoundrycopilot.duckdns.org",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Mount static files for serving generated files
-app.mount("/outputs", StaticFiles(directory=str(OUTPUT_DIR)), name="outputs")
-# Mount uploads directory for serving uploaded source files
-app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
 
 class ChatResponse(BaseModel):
@@ -106,6 +331,12 @@ class ChatResponse(BaseModel):
     poster_url: Optional[str] = None
     session_id: Optional[str] = None
     uploaded_files: Optional[List[dict]] = None
+
+
+class OIDCExchangeRequest(BaseModel):
+    code: str
+    redirect_uri: str
+    code_verifier: Optional[str] = None
 
 
 @app.get("/")
@@ -118,20 +349,135 @@ async def health():
     return {"status": "healthy"}
 
 
+@app.get("/api/auth/oidc/config")
+async def auth_oidc_config():
+    if not _auth_enabled():
+        return {"ok": True, "enabled": False}
+    try:
+        discovery = get_oidc_discovery(OIDC)
+        authorization_endpoint = str(discovery.get("authorization_endpoint") or "")
+        end_session_endpoint = str(discovery.get("end_session_endpoint") or "")
+    except Exception:
+        authorization_endpoint = ""
+        end_session_endpoint = ""
+    return {
+        "ok": True,
+        "enabled": True,
+        "issuer": OIDC.issuer,
+        "client_id": OIDC.client_id,
+        "scopes": OIDC.scopes,
+        "provider_name": OIDC.provider_name,
+        "authorization_endpoint": authorization_endpoint,
+        "end_session_endpoint": end_session_endpoint,
+        "account_url": account_console_url(OIDC),
+    }
+
+
+@app.post("/api/auth/oidc/exchange")
+async def auth_oidc_exchange(body: OIDCExchangeRequest):
+    if not _auth_enabled():
+        raise HTTPException(status_code=400, detail="OIDC disabled")
+    token_data = exchange_oidc_code(
+        OIDC,
+        code=body.code,
+        redirect_uri=body.redirect_uri,
+        code_verifier=body.code_verifier,
+    )
+    raw_token = str(token_data.get("id_token") or token_data.get("access_token") or "").strip()
+    if not raw_token:
+        raise HTTPException(status_code=400, detail="OIDC token exchange returned no token")
+    claims = verify_oidc_token(raw_token, OIDC)
+    user = claims_to_user(claims, client_id=OIDC.client_id)
+    response = JSONResponse({"ok": True, "user": user})
+    _set_session_cookie(response, user)
+    return response
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    if not _auth_enabled():
+        return {"ok": True, "enabled": False, "user": None}
+    user = _get_request_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return {"ok": True, "enabled": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout():
+    response = JSONResponse({"ok": True})
+    _clear_session_cookie(response)
+    return response
+
+
 @app.get("/api/session/running")
-async def get_running_session():
+async def get_running_session(user: Optional[dict] = Depends(get_current_user)):
     """Check if there is a session currently running"""
     running_session = session_manager.get_running_session()
+    if _auth_enabled() and not _user_can_access_session(running_session, user):
+        running_session = None
     return {
         "has_running_session": running_session is not None,
         "running_session_id": running_session[:8] if running_session else None
     }
 
 
+@app.get("/api/session/lookup")
+async def lookup_session(
+    filename: str,
+    size: Optional[int] = None,
+    hash: Optional[str] = None,
+    user: Optional[dict] = Depends(get_current_user),
+):
+    """Find the most recent session containing the given uploaded file."""
+    try:
+        matches = []
+        for session_dir in UPLOAD_DIR.iterdir():
+            if not session_dir.is_dir():
+                continue
+            if _auth_enabled():
+                metadata = read_session_metadata(session_dir)
+                if not has_session_access(metadata, user):
+                    continue
+            candidate = session_dir / filename
+            if not candidate.exists() or not candidate.is_file():
+                continue
+            if size is not None and candidate.stat().st_size != size:
+                continue
+            if hash is not None:
+                try:
+                    if _hash_file(candidate) != hash:
+                        continue
+                except Exception:
+                    continue
+            matches.append(candidate)
+
+        if not matches:
+            raise HTTPException(status_code=404, detail="No matching upload found")
+
+        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        best = matches[0]
+        session_id = best.parent.name
+        result_hash = hash or _hash_file(best)
+
+        return {
+            "session_id": session_id,
+            "filename": best.name,
+            "size": best.stat().st_size,
+            "hash": result_hash
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error looking up session for {filename}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/cancel/{session_id}")
-async def cancel_session(session_id: str):
+async def cancel_session(session_id: str, user: Optional[dict] = Depends(get_current_user)):
     """Cancel a running session"""
     try:
+        _require_session_access(session_id, user)
         cancelled = await session_manager.cancel_session(session_id)
         if cancelled:
             return {"message": f"Session {session_id[:8]} cancellation requested", "cancelled": True}
@@ -145,6 +491,7 @@ async def cancel_session(session_id: str):
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(
     background_tasks: BackgroundTasks,
+    user: Optional[dict] = Depends(get_current_user),
     message: str = Form(""),
     content: str = Form("paper"),  # 'paper' or 'general'
     output_type: str = Form("slides"),  # 'slides' or 'poster'
@@ -178,32 +525,38 @@ async def chat(
         
         # Check if reusing existing session
         reusing_session = False
+        queue_job = False
+        skip_background = False
         if session_id and not files:
             # Reuse existing session
-            session_dir = UPLOAD_DIR / session_id
+            session_dir = _require_session_access(session_id, user)
             if session_dir.exists():
                 reusing_session = True
                 print(f"Reusing existing session: {session_id[:8]}")
-                
-                # Check if this is a different session from the running one
-                if running_session and running_session != session_id:
-                    raise HTTPException(
-                        status_code=409, 
-                        detail=f"Another session is already running. Please wait for it to complete. Running session: {running_session[:8]}"
-                    )
+
+                if running_session:
+                    if running_session == session_id:
+                        skip_background = True  # Already running, just keep polling
+                    else:
+                        queue_job = True
             else:
                 raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
         else:
             # Generate new session ID
-            if running_session:
-                raise HTTPException(
-                    status_code=409, 
-                    detail=f"Another session is already running. Please wait for it to complete. Running session: {running_session[:8]}"
-                )
-            
             session_id = str(uuid.uuid4())
             session_dir = UPLOAD_DIR / session_id
             session_dir.mkdir(exist_ok=True)
+            if _auth_enabled() and user is not None:
+                write_session_metadata(
+                    session_dir,
+                    owner_sub=str(user.get("sub") or ""),
+                    owner_email=str(user.get("email") or ""),
+                    owner_username=str(user.get("username") or ""),
+                    owner_name=str(user.get("name") or ""),
+                )
+
+            if running_session:
+                queue_job = True
         
         # Save uploaded files or load existing files
         saved_files = []
@@ -214,7 +567,8 @@ async def chat(
                     saved_files.append({
                         "filename": file_path.name,
                         "path": str(file_path),
-                        "size": file_path.stat().st_size
+                        "size": file_path.stat().st_size,
+                        "hash": _hash_file(file_path)
                     })
             print(f"Loaded {len(saved_files)} existing file(s) from session")
         else:
@@ -223,13 +577,16 @@ async def chat(
                 if file.filename:
                     file_path = session_dir / file.filename
                     CHUNK_SIZE = 1024 * 1024  # 1MB chunks
+                    hasher = hashlib.sha256()
                     with open(file_path, "wb") as buffer:
                         while chunk := file.file.read(CHUNK_SIZE):
                             buffer.write(chunk)
+                            hasher.update(chunk)
                     saved_files.append({
                         "filename": file.filename,
                         "path": str(file_path),
-                        "size": file_path.stat().st_size
+                        "size": file_path.stat().st_size,
+                        "hash": hasher.hexdigest()
                     })
                     print(f"Saved file: {file_path}")
         
@@ -259,7 +616,8 @@ async def chat(
                 {
                     "name": f["filename"],
                     "size": f["size"],
-                    "url": f"/uploads/{session_id}/{f['filename']}"
+                    "url": f"/api/uploads/{session_id}/{f['filename']}",
+                    "hash": f.get("hash")
                 }
                 for f in saved_files
             ],
@@ -268,7 +626,35 @@ async def chat(
             "poster_url": None
         }
         
-        # Start the pipeline in background
+        # Start the pipeline in background or enqueue if busy
+        if skip_background:
+            response_data["message"] = "Session is already running. Continuing to monitor progress..."
+            return JSONResponse(content=response_data)
+
+        if queue_job:
+            enqueued = await session_manager.enqueue_job({
+                "session_id": session_id,
+                "message": message,
+                "files": saved_files,
+                "content": content,
+                "output_type": output_type,
+                "style": style,
+                "length": length,
+                "density": density,
+                "fast_mode": fast_mode_bool,
+                "session_manager": session_manager,
+                "skip_start_check": True,
+            })
+            position = await session_manager.get_queue_position(session_id)
+            if enqueued:
+                response_data["message"] = (
+                    f"Another session is running. Your request is queued"
+                    + (f" (position {position})." if position else ".")
+                )
+            else:
+                response_data["message"] = "Your request is already queued. Continuing to monitor progress..."
+            return JSONResponse(content=response_data)
+
         background_tasks.add_task(
             run_pipeline_background,
             session_id,
@@ -280,7 +666,7 @@ async def chat(
             length,
             density,
             fast_mode_bool,
-            session_manager  # Pass session manager to check for cancellation
+            session_manager,  # Pass session manager to check for cancellation
         )
         
         # Return immediately so frontend can start polling
@@ -320,10 +706,10 @@ async def generate_slides_with_pipeline(
     Returns:
         Dictionary with slides info and output paths
     """
-    # Find PDF files (support multiple PDFs in one session)
-    pdf_files = [f for f in files if f['filename'].lower().endswith('.pdf')]
-    if not pdf_files:
-        raise ValueError("No PDF file found in uploaded files")
+    # Find supported document files (PDF, MD, etc.)
+    doc_files = _filter_supported_uploads(files)
+    if not doc_files:
+        raise ValueError("No supported document file found in uploaded files")
     
     # Parse style and message
     # Priority: message > style parameter
@@ -342,26 +728,27 @@ async def generate_slides_with_pipeline(
         style_type = "custom"
         custom_style = style
     
-    # Handle multiple PDFs: all paths in a list
-    pdf_paths = [f['path'] for f in pdf_files]
+    # Handle multiple documents: all paths in a list
+    doc_paths = [f['path'] for f in doc_files]
     
-    # Determine paths (using session-based directory for multiple PDFs)
-    if len(pdf_paths) > 1:
-        # Multiple PDFs: use session_id as the identifier
+    # Determine paths (using session-based directory for multiple documents)
+    if len(doc_paths) > 1:
+        # Multiple docs: use session_id as the identifier
         project_name = f"session_{session_id[:8]}"
         # Use session directory as input_path for multiple files
-        input_path = str(Path(pdf_paths[0]).parent)
-        print(f"Processing {len(pdf_paths)} PDFs as a single project")
+        input_path = str(Path(doc_paths[0]).parent)
+        print(f"Processing {len(doc_paths)} documents as a single project")
     else:
-        # Single PDF: use pdf name
-        project_name = get_project_name(pdf_paths[0])
-        # Use the single PDF path as input_path
-        input_path = pdf_paths[0]
+        # Single doc: use file name
+        project_name = get_project_name(doc_paths[0])
+        # Use the single document path as input_path
+        input_path = doc_paths[0]
     
     # Build config matching main.py format
     config = {
         "input_path": input_path,  # Required by RAG stage
-        "pdf_paths": pdf_paths,  # Support multiple PDFs
+        "source_paths": doc_paths,  # Support multiple documents
+        "pdf_paths": doc_paths,  # Backward-compatible key (may include non-PDFs)
         "content_type": content,
         "output_type": output_type,
         "style": style_type,
@@ -376,8 +763,8 @@ async def generate_slides_with_pipeline(
     
     print(f"\nPipeline Configuration:")
     print(f"  Project: {project_name}")
-    print(f"  PDFs: {len(pdf_paths)}")
-    for i, path in enumerate(pdf_paths, 1):
+    print(f"  Documents: {len(doc_paths)}")
+    for i, path in enumerate(doc_paths, 1):
         print(f"    [{i}] {Path(path).name}")
     if message and message.strip():
         print(f"  Message: {message}")
@@ -445,16 +832,16 @@ def _update_state_on_error(
     from paper2slides.core.state import load_state, save_state
     import json
     
-    # Find PDF files
-    pdf_files = [f for f in files if f['filename'].lower().endswith('.pdf')]
-    if not pdf_files:
+    # Find supported document files
+    doc_files = _filter_supported_uploads(files)
+    if not doc_files:
         return
     
-    pdf_paths = [f['path'] for f in pdf_files]
-    if len(pdf_paths) > 1:
+    doc_paths = [f['path'] for f in doc_files]
+    if len(doc_paths) > 1:
         project_name = f"session_{session_id[:8]}"
     else:
-        project_name = get_project_name(pdf_paths[0])
+        project_name = get_project_name(doc_paths[0])
     
     # Determine which stage failed by checking state file
     base_dir = get_base_dir(str(OUTPUT_DIR), project_name, content)
@@ -496,21 +883,32 @@ async def run_pipeline_background(
     length: Optional[str],
     density: Optional[str],
     fast_mode: bool = False,
-    session_manager: SessionManager = None
+    session_manager: SessionManager = None,
+    skip_start_check: bool = False,
 ):
     """
     Run pipeline in background and store results
     """
     try:
-        # Try to start the session
-        can_start = await session_manager.start_session(session_id)
-        if not can_start:
-            logger.error(f"Cannot start session {session_id[:8]} - another session is already running")
-            # Store error in state
-            if not hasattr(app.state, 'results'):
-                app.state.results = {}
-            app.state.results[session_id] = {"error": "Another session is already running"}
-            return
+        # Try to start the session (unless already reserved by queue)
+        if not skip_start_check:
+            can_start = await session_manager.start_session(session_id)
+            if not can_start:
+                logger.warning(f"Cannot start session {session_id[:8]} - another session is already running. Queuing.")
+                await session_manager.enqueue_job({
+                    "session_id": session_id,
+                    "message": message,
+                    "files": files,
+                    "content": content,
+                    "output_type": output_type,
+                    "style": style,
+                    "length": length,
+                    "density": density,
+                    "fast_mode": fast_mode,
+                    "session_manager": session_manager,
+                    "skip_start_check": True,
+                })
+                return
         
         logger.info(f"Starting background pipeline for session {session_id[:8]}")
         result = await generate_slides_with_pipeline(
@@ -546,68 +944,85 @@ async def run_pipeline_background(
         await session_manager.end_session(session_id)
         logger.info(f"Session {session_id[:8]} ended")
 
+        # Start next queued job if any
+        next_job = await session_manager.reserve_next_job()
+        if next_job:
+            asyncio.create_task(run_pipeline_background(**next_job))
+
 
 @app.get("/api/status/{session_id}")
-async def get_status(session_id: str):
+async def get_status(session_id: str, user: Optional[dict] = Depends(get_current_user)):
     """Get processing status for a session"""
     try:
+        _require_session_access(session_id, user)
+        if await session_manager.is_queued(session_id):
+            position = await session_manager.get_queue_position(session_id)
+            return {
+                "session_id": session_id,
+                "status": "queued",
+                "stages": {
+                    "rag": "pending",
+                    "summary": "pending",
+                    "plan": "pending",
+                    "generate": "pending"
+                },
+                "queue_position": position,
+            }
+
         # Find the output directory for this session
         session_dir = UPLOAD_DIR / session_id
-        if not session_dir.exists():
-            raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
-        
-        # Get PDF files from session
-        pdf_files = list(session_dir.glob("*.pdf"))
-        if not pdf_files:
-            return {"session_id": session_id, "status": "no_files", "stages": {}}
-        
-        # Determine project name and paths
-        if len(pdf_files) > 1:
-            project_name = f"session_{session_id[:8]}"
-        else:
-            project_name = get_project_name(str(pdf_files[0]))
-        
-        # Try to find the state file matching session_id
+        session_dir_exists = session_dir.exists()
+
         from paper2slides.core.paths import get_base_dir
-        import json
-        
+
         # Check both paper and general content types
         state_data = None
-        most_recent_time = None
-        
-        for content_type in ["paper", "general"]:
-            base_dir = Path(get_base_dir(str(OUTPUT_DIR), project_name, content_type))
-            if base_dir.exists():
-                # Look for all state.json files in config directories
-                for state_file_path in base_dir.rglob("state.json"):
-                    if state_file_path.is_file():
-                        try:
-                            with open(state_file_path, 'r') as f:
-                                current_state = json.load(f)
-                            
-                            # First priority: exact match by session_id
-                            if current_state.get("session_id") == session_id:
-                                state_data = current_state
-                                logger.debug(f"Found exact session match: {state_file_path}")
-                                break
-                            
-                            # Second priority: most recently updated (fallback for old state files)
-                            updated_at = current_state.get("updated_at") or current_state.get("created_at")
-                            if updated_at:
-                                if most_recent_time is None or updated_at > most_recent_time:
-                                    most_recent_time = updated_at
-                                    # Only use as fallback if no exact match found
-                                    if state_data is None or state_data.get("session_id") != session_id:
-                                        state_data = current_state
-                        except Exception as e:
-                            logger.warning(f"Error reading state file {state_file_path}: {e}")
-                            continue
-                
-                # If found exact match, stop searching
-                if state_data and state_data.get("session_id") == session_id:
-                    break
+
+        if session_dir_exists:
+            # Get supported document files from session
+            doc_files = _list_supported_session_files(session_dir)
+            if not doc_files:
+                return {
+                    "session_id": session_id,
+                    "status": "failed",
+                    "stages": {
+                        "rag": "failed",
+                        "summary": "failed",
+                        "plan": "failed",
+                        "generate": "failed"
+                    },
+                    "error": "No supported document files found. Please upload PDF or Markdown."
+                }
+
+            # Determine project name and paths
+            if len(doc_files) > 1:
+                project_name = f"session_{session_id[:8]}"
+            else:
+                project_name = get_project_name(str(doc_files[0]))
+
+            base_dirs = [
+                Path(get_base_dir(str(OUTPUT_DIR), project_name, content_type))
+                for content_type in ["paper", "general"]
+            ]
+            state_data, _ = _find_latest_state_for_session(base_dirs, session_id)
+        else:
+            # Fallback: scan outputs for matching session_id
+            state_data, _ = _find_latest_state_for_session([OUTPUT_DIR], session_id)
         
         if not state_data:
+            if session_manager.get_running_session() == session_id:
+                return {
+                    "session_id": session_id,
+                    "status": "running",
+                    "stages": {
+                        "rag": "pending",
+                        "summary": "pending",
+                        "plan": "pending",
+                        "generate": "pending"
+                    }
+                }
+            if not session_dir_exists:
+                raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
             return {
                 "session_id": session_id,
                 "status": "pending",
@@ -621,6 +1036,11 @@ async def get_status(session_id: str):
         
         # Determine overall status
         stages = state_data.get("stages", {})
+        error_msg = state_data.get("error")
+
+        if not session_dir_exists and any(status == "running" for status in stages.values()):
+            error_msg = error_msg or "Session files not found. Please re-upload."
+            stages = {k: ("failed" if v == "running" else v) for k, v in stages.items()}
         if any(status == "failed" for status in stages.values()):
             overall_status = "failed"
         elif all(status == "completed" for status in stages.values()):
@@ -634,19 +1054,22 @@ async def get_status(session_id: str):
             "session_id": session_id,
             "status": overall_status,
             "stages": stages,
-            "error": state_data.get("error"),
+            "error": error_msg,
             "updated_at": state_data.get("updated_at")
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting status for session {session_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/result/{session_id}")
-async def get_result(session_id: str):
+async def get_result(session_id: str, user: Optional[dict] = Depends(get_current_user)):
     """Get the final result for a completed session"""
     try:
+        _require_session_access(session_id, user)
         # Check if result is in cache
         if hasattr(app.state, 'results') and session_id in app.state.results:
             result = app.state.results[session_id]
@@ -664,38 +1087,34 @@ async def get_result(session_id: str):
             
             # Get output_type from state
             session_dir = UPLOAD_DIR / session_id
-            pdf_files = list(session_dir.glob("*.pdf"))
-            if len(pdf_files) > 1:
+            if not session_dir.exists():
+                raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+            doc_files = _list_supported_session_files(session_dir)
+            if not doc_files:
+                raise HTTPException(status_code=400, detail="No supported document files found for this session")
+            if len(doc_files) > 1:
                 project_name = f"session_{session_id[:8]}"
             else:
-                project_name = get_project_name(str(pdf_files[0]))
+                project_name = get_project_name(str(doc_files[0]))
             
-            # Try to get output type from state
+            # Try to get output type from latest state for this session
             from paper2slides.core.paths import get_base_dir
-            import json
             
             output_type = "slides"  # default
-            for content_type in ["paper", "general"]:
-                base_dir = Path(get_base_dir(str(OUTPUT_DIR), project_name, content_type))
-                if base_dir.exists():
-                    for state_file_path in base_dir.rglob("state.json"):
-                        if state_file_path.is_file():
-                            try:
-                                with open(state_file_path, 'r') as f:
-                                    state_data = json.load(f)
-                                    output_type = state_data.get("config", {}).get("output_type", "slides")
-                                    break
-                            except:
-                                pass
-                    if output_type != "slides":
-                        break
+            base_dirs = [
+                Path(get_base_dir(str(OUTPUT_DIR), project_name, content_type))
+                for content_type in ["paper", "general"]
+            ]
+            state_data, _ = _find_latest_state_for_session(base_dirs, session_id)
+            if state_data:
+                output_type = state_data.get("config", {}).get("output_type", "slides")
             
             response_data = {
                 "session_id": session_id,
                 "slides": [
                     {
                         "title": f"Slide {i+1}",
-                        "image_url": f"/outputs/{img['relative_path']}"
+                        "image_url": f"/api/outputs/{session_id}/{img['relative_path']}"
                     }
                     for i, img in enumerate(image_files)
                 ],
@@ -704,20 +1123,96 @@ async def get_result(session_id: str):
             # Add download links
             if pdf_file:
                 if output_type == "slides":
-                    response_data["ppt_url"] = f"/outputs/{pdf_file['relative_path']}"
+                    response_data["ppt_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
                 elif output_type == "poster":
-                    response_data["poster_url"] = f"/outputs/{pdf_file['relative_path']}"
+                    response_data["poster_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
             elif image_files and output_type == "poster":
                 # If no PDF but has images, use first image as poster
-                response_data["poster_url"] = f"/outputs/{image_files[0]['relative_path']}"
+                response_data["poster_url"] = f"/api/outputs/{session_id}/{image_files[0]['relative_path']}"
             
             return JSONResponse(content=response_data)
         
-        # If not in cache, return not ready
-        return JSONResponse(
-            status_code=202,
-            content={"message": "Result not ready yet", "session_id": session_id}
-        )
+        # Not in cache: try to reconstruct from output directory
+        session_dir = UPLOAD_DIR / session_id
+        if not session_dir.exists():
+            raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+
+        doc_files = _list_supported_session_files(session_dir)
+        if not doc_files:
+            raise HTTPException(status_code=400, detail="No supported document files found for this session")
+
+        if len(doc_files) > 1:
+            project_name = f"session_{session_id[:8]}"
+        else:
+            project_name = get_project_name(str(doc_files[0]))
+
+        from paper2slides.core.paths import get_base_dir
+
+        base_dirs = [
+            Path(get_base_dir(str(OUTPUT_DIR), project_name, content_type))
+            for content_type in ["paper", "general"]
+        ]
+        state_data, state_path = _find_latest_state_for_session(base_dirs, session_id)
+        config_dir = state_path.parent if state_path else None
+
+        if not config_dir or not config_dir.exists():
+            return JSONResponse(
+                status_code=202,
+                content={"message": "Result not ready yet", "session_id": session_id}
+            )
+
+        # Find latest timestamped directory
+        timestamp_dirs = sorted([d for d in config_dir.iterdir() if d.is_dir()], reverse=True)
+        if not timestamp_dirs:
+            return JSONResponse(
+                status_code=202,
+                content={"message": "Result not ready yet", "session_id": session_id}
+            )
+
+        latest_output = timestamp_dirs[0]
+        output_files = []
+        for file_path in latest_output.iterdir():
+            if file_path.is_file():
+                try:
+                    relative_path = str(file_path.relative_to(OUTPUT_DIR))
+                except Exception:
+                    continue
+                output_files.append({
+                    "filename": file_path.name,
+                    "path": str(file_path),
+                    "relative_path": relative_path
+                })
+
+        if not output_files:
+            return JSONResponse(
+                status_code=202,
+                content={"message": "Result not ready yet", "session_id": session_id}
+            )
+
+        output_type = state_data.get("config", {}).get("output_type", "slides") if state_data else "slides"
+        pdf_file = next((f for f in output_files if f['filename'].endswith('.pdf')), None)
+        image_files = [f for f in output_files if f['filename'].endswith(('.png', '.jpg', '.jpeg', '.webp'))]
+
+        response_data = {
+            "session_id": session_id,
+            "slides": [
+                {
+                    "title": f"Slide {i+1}",
+                    "image_url": f"/api/outputs/{session_id}/{img['relative_path']}"
+                }
+                for i, img in enumerate(image_files)
+            ],
+        }
+
+        if pdf_file:
+            if output_type == "slides":
+                response_data["ppt_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
+            elif output_type == "poster":
+                response_data["poster_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
+        elif image_files and output_type == "poster":
+            response_data["poster_url"] = f"/api/outputs/{session_id}/{image_files[0]['relative_path']}"
+
+        return JSONResponse(content=response_data)
         
     except HTTPException:
         raise
@@ -726,28 +1221,37 @@ async def get_result(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/api/download/{filepath:path}")
-async def download_file(filepath: str):
-    """Download generated file (supports subdirectories)"""
-    file_path = OUTPUT_DIR / filepath
-    
-    # Security check: ensure file is within OUTPUT_DIR
-    try:
-        file_path = file_path.resolve()
-        OUTPUT_DIR.resolve()
-        if not str(file_path).startswith(str(OUTPUT_DIR.resolve())):
-            raise HTTPException(status_code=403, detail="Access denied")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid file path")
-    
+@app.get("/api/uploads/{session_id}/{filename:path}")
+async def get_uploaded_file(session_id: str, filename: str, user: Optional[dict] = Depends(get_current_user)):
+    session_dir = _require_session_access(session_id, user)
+    file_path = (session_dir / filename).resolve()
+    if not str(file_path).startswith(str(session_dir.resolve())):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path=str(file_path), filename=file_path.name)
+
+
+@app.get("/api/outputs/{session_id}/{filepath:path}")
+async def get_output_file(session_id: str, filepath: str, user: Optional[dict] = Depends(get_current_user)):
+    _require_session_access(session_id, user)
+    file_path = (OUTPUT_DIR / filepath).resolve()
+    if not str(file_path).startswith(str(OUTPUT_DIR.resolve())):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path=str(file_path), filename=file_path.name)
+
+
+@app.get("/api/download/{session_id}/{filepath:path}")
+async def download_file(session_id: str, filepath: str, user: Optional[dict] = Depends(get_current_user)):
+    _require_session_access(session_id, user)
+    file_path = (OUTPUT_DIR / filepath).resolve()
+    if not str(file_path).startswith(str(OUTPUT_DIR.resolve())):
+        raise HTTPException(status_code=403, detail="Access denied")
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    
-    return FileResponse(
-        path=str(file_path),
-        filename=file_path.name,
-        media_type="application/octet-stream"
-    )
+    return FileResponse(path=str(file_path), filename=file_path.name, media_type="application/octet-stream")
 
 
 if __name__ == "__main__":
@@ -770,4 +1274,3 @@ if __name__ == "__main__":
         limit_concurrency=10,    
         limit_max_requests=1000  
     )
-

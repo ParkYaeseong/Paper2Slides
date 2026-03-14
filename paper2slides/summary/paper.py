@@ -39,6 +39,13 @@ SECTION_SUPPLEMENTS: Dict[str, List[tuple]] = {
 }
 
 
+def _token_param_for_model(model: str, max_tokens: int) -> dict:
+    normalized = (model or "").lower()
+    if normalized.startswith(("gpt-5", "o1", "o3", "o4")):
+        return {"max_completion_tokens": max_tokens}
+    return {"max_tokens": max_tokens}
+
+
 class RAGResults(TypedDict, total=False):
     """RAG query results organized by section."""
     paper_info: List[RAGQueryResult]
@@ -168,7 +175,7 @@ async def _extract_section(
         lambda: llm_client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=4000,
+            **_token_param_for_model(model, 4000),
         )
     )
     
@@ -357,7 +364,7 @@ async def extract_paper_metadata_from_markdown(
         lambda: llm_client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=1500,
+            **_token_param_for_model(model, 1500),
             temperature=0.1,  # Low temperature for accuracy
         )
     )
