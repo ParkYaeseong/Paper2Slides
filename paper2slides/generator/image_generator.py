@@ -28,10 +28,17 @@ from ..prompts.image_generation import (
     SLIDE_LAYOUTS_DEFAULT,
     SLIDE_COMMON_STYLE_RULES,
     POSTER_COMMON_STYLE_RULES,
+    POSTER_SAFE_AREA_HINT,
     VISUALIZATION_HINTS,
     CONSISTENCY_HINT,
     SLIDE_FIGURE_HINT,
     POSTER_FIGURE_HINT,
+)
+
+NO_TEXT_HINT = (
+    "IMPORTANT: Do NOT render any text, letters, numbers, or equations. "
+    "Leave clean blank areas for text and labels to be added later. "
+    "Use abstract shapes/icons only. No people or medical imagery."
 )
 
 
@@ -91,24 +98,46 @@ class ImageGenerator:
     ):
         self.provider = (provider or os.getenv("IMAGE_GEN_PROVIDER", "openrouter")).lower()
         self.api_key = api_key or os.getenv("IMAGE_GEN_API_KEY", "")
-        self.base_url = base_url or os.getenv("IMAGE_GEN_BASE_URL", "https://openrouter.ai/api/v1")
+        self.base_url = base_url or os.getenv("IMAGE_GEN_BASE_URL", "")
         self.google_api_base_url = (google_api_base_url or os.getenv("GOOGLE_GENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")).rstrip("/")
         self.response_mime_type = response_mime_type or os.getenv("IMAGE_GEN_RESPONSE_MIME_TYPE", "text/plain")
         self.model = model or os.getenv("IMAGE_GEN_MODEL")
+        self.response_model = os.getenv("IMAGE_GEN_RESPONSE_MODEL")
+        self.text_overlay = os.getenv("RENDER_TEXT_OVERLAY", "false").lower() in ("1", "true", "yes")
+        self.include_content_in_bg = os.getenv("IMAGE_BG_INCLUDE_CONTENT", "false").lower() in ("1", "true", "yes")
         
         if not self.model:
             if self.provider == "google":
                 # Official Gemini API image-capable default
                 self.model = "models/gemini-1.5-flash"
+            elif self.provider == "openai":
+                self.model = "gpt-image-1"
             else:
                 self.model = "google/gemini-3-pro-image-preview"
         
         if self.provider == "openrouter":
+            if not self.base_url:
+                self.base_url = "https://openrouter.ai/api/v1"
             self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+        elif self.provider == "openai":
+            if not self.base_url:
+                self.base_url = "https://api.openai.com/v1"
+            self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            if not self.response_model:
+                if self.model and not self._is_openai_image_model(self.model):
+                    self.response_model = self.model
+                else:
+                    self.response_model = os.getenv("LLM_MODEL", "gpt-5")
         elif self.provider == "google":
             self.client = None
         else:
             raise ValueError(f"Unsupported image generation provider: {self.provider}")
+
+    @staticmethod
+    def _is_openai_image_model(model_name: Optional[str]) -> bool:
+        if not model_name:
+            return False
+        return model_name.startswith("gpt-image-") or model_name in {"dall-e-2", "dall-e-3", "chatgpt-image-latest"}
     
     def generate(
         self,
@@ -159,8 +188,9 @@ class ImageGenerator:
             processed_style=processed_style,
             sections_md=sections_md,
         )
-        
-        image_data, mime_type = self._call_model(prompt, images)
+        ref_images = [] if self.text_overlay else images
+        size_override = self._get_size_override("poster")
+        image_data, mime_type = self._call_model(prompt, ref_images, size_override=size_override)
         return [GeneratedImage(section_id="poster", image_data=image_data, mime_type=mime_type)]
     
     def _generate_slides(self, plan, style_name, processed_style: Optional[ProcessedStyle], all_sections_md, figure_images, max_workers: int, save_callback=None) -> List[GeneratedImage]:
@@ -197,9 +227,10 @@ class ImageGenerator:
             reference_images = []
             if style_ref_image:
                 reference_images.append(style_ref_image)
-            reference_images.extend(section_images)
-            
-            image_data, mime_type = self._call_model(prompt, reference_images)
+            if not self.text_overlay:
+                reference_images.extend(section_images)
+            size_override = self._get_size_override("slides")
+            image_data, mime_type = self._call_model(prompt, reference_images, size_override=size_override)
             
             # Save 2nd slide (i=1) as style reference
             if i == 1:
@@ -236,9 +267,10 @@ class ImageGenerator:
                 
                 section_images = self._filter_images([section], figure_images)
                 reference_images = [style_ref_image] if style_ref_image else []
-                reference_images.extend(section_images)
-                
-                image_data, mime_type = self._call_model(prompt, reference_images)
+                if not self.text_overlay:
+                    reference_images.extend(section_images)
+                size_override = self._get_size_override("slides")
+                image_data, mime_type = self._call_model(prompt, reference_images, size_override=size_override)
                 return i, GeneratedImage(section_id=section.id, image_data=image_data, mime_type=mime_type)
             
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -292,28 +324,45 @@ class ImageGenerator:
     def _build_poster_prompt(self, format_prefix, style_name, processed_style: Optional[ProcessedStyle], sections_md) -> str:
         """Build prompt for poster."""
         parts = [format_prefix]
-        
-        if style_name == "custom" and processed_style:
+        if style_name == "custom" and processed_style and not self.text_overlay:
             parts.append(f"Style: {self._format_custom_style_for_poster(processed_style)}")
             if processed_style.decorations:
                 parts.append(f"Decorations: {processed_style.decorations}")
         else:
-            parts.append(POSTER_STYLE_HINTS.get(style_name, POSTER_STYLE_HINTS["academic"]))
+            if self.text_overlay and style_name == "doraemon":
+                parts.append(
+                    "Playful clean anime-inspired style with rounded shapes and soft gradients. "
+                    "No specific characters or trademarks."
+                )
+            else:
+                parts.append(POSTER_STYLE_HINTS.get(style_name, POSTER_STYLE_HINTS["academic"]))
+        parts.append(POSTER_SAFE_AREA_HINT)
         
         parts.append(VISUALIZATION_HINTS)
-        parts.append(POSTER_FIGURE_HINT)
-        parts.append(f"---\nContent:\n{sections_md}")
+        if not self.text_overlay:
+            parts.append(POSTER_FIGURE_HINT)
+        if self.text_overlay:
+            parts.append(NO_TEXT_HINT)
+        if not self.text_overlay or self.include_content_in_bg:
+            parts.append(f"---\nContent:\n{sections_md}")
+        else:
+            parts.append("---\nLayout:\n3-column academic poster with clean modular blocks, empty placeholders for title, sections, charts, and captions.")
         
         return "\n\n".join(parts)
     
     def _build_slide_prompt(self, style_name, processed_style: Optional[ProcessedStyle], sections_md, layout_rule, slide_info, context_md) -> str:
         """Build prompt for slide with layout rules and consistency."""
         parts = [FORMAT_SLIDE]
-        
-        if style_name == "custom" and processed_style:
+        if style_name == "custom" and processed_style and not self.text_overlay:
             parts.append(f"Style: {self._format_custom_style_for_slide(processed_style)}")
         else:
-            parts.append(SLIDE_STYLE_HINTS.get(style_name, SLIDE_STYLE_HINTS["academic"]))
+            if self.text_overlay and style_name == "doraemon":
+                parts.append(
+                    "Playful clean anime-inspired style with rounded shapes and soft gradients. "
+                    "No specific characters or trademarks."
+                )
+            else:
+                parts.append(SLIDE_STYLE_HINTS.get(style_name, SLIDE_STYLE_HINTS["academic"]))
         
         # Add layout rule, then decorations if custom style
         parts.append(layout_rule)
@@ -322,11 +371,17 @@ class ImageGenerator:
         
         parts.append(VISUALIZATION_HINTS)
         parts.append(CONSISTENCY_HINT)
-        parts.append(SLIDE_FIGURE_HINT)
+        if not self.text_overlay:
+            parts.append(SLIDE_FIGURE_HINT)
+        if self.text_overlay:
+            parts.append(NO_TEXT_HINT)
         
         parts.append(slide_info)
-        parts.append(f"---\nFull presentation context:\n{context_md}")
-        parts.append(f"---\nThis slide content:\n{sections_md}")
+        if not self.text_overlay or self.include_content_in_bg:
+            parts.append(f"---\nFull presentation context:\n{context_md}")
+            parts.append(f"---\nThis slide content:\n{sections_md}")
+        else:
+            parts.append("---\nLayout:\nClean 16:9 slide with header bar, body blocks, and chart placeholders. No text.")
         
         return "\n\n".join(parts)
     
@@ -401,11 +456,91 @@ class ImageGenerator:
                 used_ids.add(ref.figure_id)
         return [img for img in figure_images if img.get("figure_id") in used_ids]
     
-    def _call_model(self, prompt: str, reference_images: List[dict]) -> tuple:
+    def _call_model(self, prompt: str, reference_images: List[dict], size_override: Optional[str] = None) -> tuple:
         """Call image generation provider based on configuration."""
         if self.provider == "google":
             return self._call_model_google(prompt, reference_images)
+        if self.provider == "openai":
+            return self._call_model_openai(prompt, reference_images, size_override=size_override)
         return self._call_model_openrouter(prompt, reference_images)
+
+    def _get_size_override(self, output_type: str) -> Optional[str]:
+        if output_type == "slides":
+            return os.getenv("SLIDE_IMAGE_SIZE") or os.getenv("IMAGE_GEN_SIZE")
+        if output_type == "poster":
+            return os.getenv("POSTER_IMAGE_SIZE") or os.getenv("IMAGE_GEN_SIZE")
+        return os.getenv("IMAGE_GEN_SIZE")
+
+    def _call_model_openai(self, prompt: str, reference_images: List[dict], size_override: Optional[str] = None) -> tuple:
+        """Call OpenAI Responses API image generation tool with optional references."""
+        logger = logging.getLogger(__name__)
+
+        tool = {"type": "image_generation"}
+        size = size_override or os.getenv("IMAGE_GEN_SIZE")
+        quality = os.getenv("IMAGE_GEN_QUALITY")
+        background = os.getenv("IMAGE_GEN_BACKGROUND")
+        output_format = os.getenv("IMAGE_GEN_FORMAT")
+        output_compression = os.getenv("IMAGE_GEN_COMPRESSION")
+        action = os.getenv("IMAGE_GEN_ACTION")
+
+        if size:
+            tool["size"] = size
+        if quality:
+            tool["quality"] = quality
+        if background:
+            tool["background"] = background
+        if output_format:
+            tool["output_format"] = output_format
+        if output_compression:
+            tool["output_compression"] = int(output_compression)
+        if action:
+            tool["action"] = action
+
+        content = [{"type": "input_text", "text": prompt}]
+        for img in reference_images:
+            if not img.get("base64") or not img.get("mime_type"):
+                continue
+            content.append({
+                "type": "input_image",
+                "image_url": f"data:{img['mime_type']};base64,{img['base64']}",
+            })
+
+        try:
+            response = self.client.responses.create(
+                model=self.response_model,
+                input=[{"role": "user", "content": content}],
+                tools=[tool],
+                tool_choice={"type": "image_generation"},
+            )
+
+            image_calls = [
+                output for output in response.output
+                if getattr(output, "type", None) == "image_generation_call"
+            ]
+            if not image_calls:
+                raise RuntimeError("Image generation failed - no image_generation_call in response")
+
+            call = image_calls[0]
+            b64 = getattr(call, "result", None)
+            if not b64:
+                raise RuntimeError("Image generation failed - empty result")
+
+            fmt = getattr(call, "output_format", None) or tool.get("output_format")
+            if fmt:
+                fmt = fmt.lower()
+                if fmt in ("jpg", "jpeg"):
+                    mime_type = "image/jpeg"
+                elif fmt == "webp":
+                    mime_type = "image/webp"
+                else:
+                    mime_type = "image/png"
+            else:
+                mime_type = self.response_mime_type if self.response_mime_type.startswith("image/") else "image/png"
+
+            return base64.b64decode(b64), mime_type
+        except Exception as e:
+            logger.error(f"OpenAI image generation error: {str(e)}")
+            raise
     
     def _call_model_openrouter(self, prompt: str, reference_images: List[dict]) -> tuple:
         """Call the image generation model with retry logic."""

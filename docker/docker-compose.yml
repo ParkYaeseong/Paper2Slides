@@ -10,17 +10,14 @@ services:
         BUILDKIT_INLINE_CACHE: 1
     container_name: paper2slides-backend
     ports:
-      - "8000:8000"
+      # Avoid conflict with existing local 8000 (surrealdb)
+      - "127.0.0.1:18000:8000"
     volumes:
       - ../outputs:/app/outputs
+      - ../sources/uploads:/app/sources/uploads
       - ../paper2slides/.env:/app/paper2slides/.env
     environment:
       - PYTHONUNBUFFERED=1
-      - IMAGE_GEN_API_KEY=
-      - IMAGE_GEN_BASE_URL=
-      - RAG_LLM_API_KEY=
-      - RAG_LLM_BASE_URL=
-      - LLM_MODEL=
     restart: unless-stopped
     networks:
       - paper2slides-network
@@ -31,7 +28,7 @@ services:
       dockerfile: docker/Dockerfile.frontend
     container_name: paper2slides-frontend
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
     depends_on:
       - backend
     restart: unless-stopped

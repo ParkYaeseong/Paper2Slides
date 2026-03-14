@@ -37,9 +37,9 @@ const WorkflowPanel = ({ currentWorkflow, isLoading }) => {
       <div className="flex items-center justify-between px-6 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 h-[72px] flex-shrink-0">
         <div className="flex items-center gap-2">
           {isLoading ? (
-            <Loader2 className="w-5 h-5 text-purple-600 dark:text-purple-400 animate-spin" />
+            <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
           ) : (
-            <Presentation className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+            <Presentation className="w-5 h-5 text-blue-600 dark:text-blue-400" />
           )}
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
             Workflow Status
@@ -47,7 +47,7 @@ const WorkflowPanel = ({ currentWorkflow, isLoading }) => {
         </div>
         <span className={`text-xs font-medium px-3 py-1 rounded-full ${
           isLoading 
-            ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' 
+            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' 
             : 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
         }`}>
           {isLoading ? 'Processing' : 'Ready'}
@@ -78,7 +78,7 @@ const WorkflowPanel = ({ currentWorkflow, isLoading }) => {
                     {workflow.outputType === 'slides' || workflow.outputType === 'ppt' ? (
                       <Presentation className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                     ) : (
-                      <ImageIcon className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                      <ImageIcon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                     )}
                   </div>
                   <div className="flex-1 min-w-0">

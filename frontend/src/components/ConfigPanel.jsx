@@ -102,14 +102,14 @@ const ConfigPanel = ({
             onClick={() => handleOutputSelect('slides')}
             className={`relative flex-1 max-w-xs p-6 rounded-2xl border-2 transition-all ${
               output === 'slides'
-                ? 'border-purple-400 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 shadow-lg'
-                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-purple-300 dark:hover:border-purple-600'
+                ? 'border-blue-400 bg-gradient-to-br from-blue-50 to-sky-50 dark:from-blue-900/20 dark:to-sky-900/20 shadow-lg'
+                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-300 dark:hover:border-blue-600'
             }`}
           >
             <div className="flex flex-col items-center gap-3">
               <div className={`w-16 h-16 rounded-2xl flex items-center justify-center ${
                 output === 'slides'
-                  ? 'bg-gradient-to-br from-purple-500 to-pink-500 shadow-md'
+                  ? 'bg-gradient-to-br from-blue-500 to-sky-500 shadow-md'
                   : 'bg-gray-100 dark:bg-gray-700'
               }`}>
                 <FileText className={`w-8 h-8 ${
@@ -119,7 +119,7 @@ const ConfigPanel = ({
               <div className="text-center">
                 <h3 className={`text-lg font-semibold ${
                   output === 'slides'
-                    ? 'text-purple-900 dark:text-purple-100'
+                    ? 'text-blue-900 dark:text-blue-100'
                     : 'text-gray-900 dark:text-gray-100'
                 }`}>
                   Slides
@@ -130,7 +130,7 @@ const ConfigPanel = ({
               </div>
               {output === 'slides' && (
                 <div className="absolute top-3 right-3">
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center">
+                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-sky-500 flex items-center justify-center">
                     <Check className="w-4 h-4 text-white" />
                   </div>
                 </div>
@@ -143,14 +143,14 @@ const ConfigPanel = ({
             onClick={() => handleOutputSelect('poster')}
             className={`relative flex-1 max-w-xs p-6 rounded-2xl border-2 transition-all ${
               output === 'poster'
-                ? 'border-purple-400 bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 shadow-lg'
-                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-purple-300 dark:hover:border-purple-600'
+                ? 'border-blue-400 bg-gradient-to-br from-blue-50 to-sky-50 dark:from-blue-900/20 dark:to-sky-900/20 shadow-lg'
+                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-300 dark:hover:border-blue-600'
             }`}
           >
             <div className="flex flex-col items-center gap-3">
               <div className={`w-16 h-16 rounded-2xl flex items-center justify-center ${
                 output === 'poster'
-                  ? 'bg-gradient-to-br from-purple-500 to-pink-500 shadow-md'
+                  ? 'bg-gradient-to-br from-blue-500 to-sky-500 shadow-md'
                   : 'bg-gray-100 dark:bg-gray-700'
               }`}>
                 <Image className={`w-8 h-8 ${
@@ -160,7 +160,7 @@ const ConfigPanel = ({
               <div className="text-center">
                 <h3 className={`text-lg font-semibold ${
                   output === 'poster'
-                    ? 'text-purple-900 dark:text-purple-100'
+                    ? 'text-blue-900 dark:text-blue-100'
                     : 'text-gray-900 dark:text-gray-100'
                 }`}>
                   Poster
@@ -171,7 +171,7 @@ const ConfigPanel = ({
               </div>
               {output === 'poster' && (
                 <div className="absolute top-3 right-3">
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center">
+                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-sky-500 flex items-center justify-center">
                     <Check className="w-4 h-4 text-white" />
                   </div>
                 </div>
@@ -192,13 +192,13 @@ const ConfigPanel = ({
               }}
               className={`flex items-center gap-2 px-3 py-2 rounded-xl border-2 transition-all ${
                 output === 'slides'
-                  ? 'border-purple-400 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 shadow-md'
-                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-purple-300 dark:hover:border-purple-600'
+                  ? 'border-blue-400 bg-gradient-to-r from-blue-50 to-sky-50 dark:from-blue-900/20 dark:to-sky-900/20 shadow-md'
+                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-300 dark:hover:border-blue-600'
               }`}
             >
               <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
                 output === 'slides'
-                  ? 'bg-gradient-to-br from-purple-500 to-pink-500'
+                  ? 'bg-gradient-to-br from-blue-500 to-sky-500'
                   : 'bg-gray-100 dark:bg-gray-700'
               }`}>
                 <FileText className={`w-4 h-4 ${
@@ -208,7 +208,7 @@ const ConfigPanel = ({
               <div className="flex flex-col items-start">
                 <span className={`text-sm font-semibold ${
                   output === 'slides'
-                    ? 'text-purple-900 dark:text-purple-100'
+                    ? 'text-blue-900 dark:text-blue-100'
                     : 'text-gray-900 dark:text-gray-100'
                 }`}>
                   Slides
@@ -219,7 +219,7 @@ const ConfigPanel = ({
               </div>
               {output === 'slides' && (
                 <div className="ml-1">
-                  <Check className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                  <Check className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 </div>
               )}
             </button>
@@ -232,13 +232,13 @@ const ConfigPanel = ({
               }}
               className={`flex items-center gap-2 px-3 py-2 rounded-xl border-2 transition-all ${
                 output === 'poster'
-                  ? 'border-purple-400 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 shadow-md'
-                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-purple-300 dark:hover:border-purple-600'
+                  ? 'border-blue-400 bg-gradient-to-r from-blue-50 to-sky-50 dark:from-blue-900/20 dark:to-sky-900/20 shadow-md'
+                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-300 dark:hover:border-blue-600'
               }`}
             >
               <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
                 output === 'poster'
-                  ? 'bg-gradient-to-br from-purple-500 to-pink-500'
+                  ? 'bg-gradient-to-br from-blue-500 to-sky-500'
                   : 'bg-gray-100 dark:bg-gray-700'
               }`}>
                 <Image className={`w-4 h-4 ${
@@ -248,7 +248,7 @@ const ConfigPanel = ({
               <div className="flex flex-col items-start">
                 <span className={`text-sm font-semibold ${
                   output === 'poster'
-                    ? 'text-purple-900 dark:text-purple-100'
+                    ? 'text-blue-900 dark:text-blue-100'
                     : 'text-gray-900 dark:text-gray-100'
                 }`}>
                   Poster
@@ -259,7 +259,7 @@ const ConfigPanel = ({
               </div>
               {output === 'poster' && (
                 <div className="ml-1">
-                  <Check className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                  <Check className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 </div>
               )}
             </button>
@@ -271,7 +271,7 @@ const ConfigPanel = ({
               className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all shadow-md hover:shadow-lg disabled:cursor-not-allowed whitespace-nowrap ml-auto ${
                 isLoading
                   ? 'bg-gray-200 dark:bg-gray-800 text-gray-400'
-                  : 'bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white'
+                  : 'bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white'
               }`}
             >
               {isLoading ? (
@@ -394,7 +394,7 @@ const ConfigPanel = ({
                       value={customStyle}
                       onChange={handleCustomStyleChange}
                       placeholder="Describe your custom style..."
-                      className="w-full px-3 py-2 text-sm border-2 border-purple-200 dark:border-purple-700 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-400 focus:border-purple-400 resize-none"
+                      className="w-full px-3 py-2 text-sm border-2 border-blue-200 dark:border-blue-700 rounded-xl bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-blue-400 resize-none"
                       rows={2}
                     />
                   </div>
@@ -431,7 +431,7 @@ const ConfigPanel = ({
             <div className="flex justify-end gap-3 mt-6">
               <button
                 onClick={() => setShowConfigModal(false)}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-medium transition-all shadow-md hover:shadow-lg"
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white font-medium transition-all shadow-md hover:shadow-lg"
               >
                 Done
               </button>

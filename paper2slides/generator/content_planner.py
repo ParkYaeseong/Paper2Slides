@@ -292,11 +292,13 @@ class ContentPlanner:
             logger.info("Calling LLM with text only (no images)")
         
         try:
-            logger.info(f"Calling {self.model} with max_tokens={self.max_tokens}")
+            token_param = self._token_param()
+            token_label = next(iter(token_param.keys()))
+            logger.info(f"Calling {self.model} with {token_label}={self.max_tokens}")
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": content}],
-                max_tokens=self.max_tokens,
+                **token_param,
             )
             result = response.choices[0].message.content or ""
             logger.info(f"LLM returned {len(result)} characters")
@@ -305,6 +307,12 @@ class ContentPlanner:
             logger.error(f"LLM API call failed: {e}")
             logger.error(f"Model: {self.model}, Content items: {len(content)}")
             raise
+
+    def _token_param(self) -> Dict[str, int]:
+        model = (self.model or "").lower()
+        if model.startswith(("gpt-5", "o1", "o3", "o4")):
+            return {"max_completion_tokens": self.max_tokens}
+        return {"max_tokens": self.max_tokens}
     
     def _parse_sections(self, llm_response: str, is_slides: bool = True) -> List[Section]:
         """Parse LLM response into Section objects.

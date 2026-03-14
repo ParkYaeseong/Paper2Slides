@@ -135,6 +135,8 @@ pip install -r requirements.txt
 
 > [!NOTE]
 > Create a `.env` file in `paper2slides/` directory with your API keys. Refer to `paper2slides/.env.example` for the required variables.
+>
+> For the web app SSO deployment, also set `PAPER2SLIDES_OIDC_ISSUER`, `PAPER2SLIDES_OIDC_CLIENT_ID`, and `PAPER2SLIDES_SESSION_SECRET`. This enables KBF SSO login, protected uploads, and per-user access to generated outputs.
 
 ### 2. Command Line Usage
 

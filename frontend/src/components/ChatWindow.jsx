@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import MessageList from './MessageList'
 import MessageInput from './MessageInput'
 import ConversationList from './ConversationList'
@@ -8,7 +8,21 @@ import { PanelLeftOpen, FileText, Download, Eye, X } from 'lucide-react'
 // Generate unique ID
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
 
-const ChatWindow = () => {
+const WORKFLOW_STAGE_DEFS = [
+  { id: 'rag', name: 'RAG', description: 'Building knowledge graph from documents' },
+  { id: 'summary', name: 'Summary', description: 'Extracting and summarizing key content' },
+  { id: 'plan', name: 'Plan', description: 'Planning content structure and sections' },
+  { id: 'generate', name: 'Generate', description: 'Generating final slides/poster' }
+]
+
+const ChatWindow = ({
+  apiFetch,
+  user,
+  authEnabled = false,
+  onOpenAccount,
+  onLogout,
+  storageKey = 'paper2slides_conversations',
+}) => {
   // Conversations state
   const [conversations, setConversations] = useState([])
   const [currentConversationId, setCurrentConversationId] = useState(null)
@@ -17,8 +31,26 @@ const ChatWindow = () => {
   const currentConversation = conversations.find(c => c.id === currentConversationId) || null
   const messages = currentConversation?.messages || []
   const conversationFiles = currentConversation?.files || []
+  const hasConversationContext =
+    messages.length > 0 ||
+    conversationFiles.length > 0 ||
+    (currentConversation?.generatedOutputs?.length ?? 0) > 0
   
   const [isLoading, setIsLoading] = useState(false)
+
+  const hasPendingRequest = useMemo(() => {
+    let pending = false
+    for (const msg of messages) {
+      if (msg.role === 'user') {
+        pending = true
+      } else if (msg.role === 'assistant' && pending) {
+        pending = false
+      }
+    }
+    return pending
+  }, [messages])
+
+  const isBusy = isLoading || hasPendingRequest
   
   // Configuration state - matching main.py parameters
   const [content, setContent] = useState('paper') // 'paper' or 'general'
@@ -39,9 +71,43 @@ const ChatWindow = () => {
   // Track sessions that are currently fetching results to prevent duplicates
   const fetchingResultsRef = useRef(new Set())
 
+  const request = useCallback((input, init = {}) => {
+    if (typeof apiFetch === 'function') {
+      return apiFetch(input, init)
+    }
+    return fetch(input, {
+      credentials: 'include',
+      ...init,
+    })
+  }, [apiFetch])
+
+  const extractSessionIdFromUrl = useCallback((url) => {
+    if (!url) return null
+    const match = url.match(/\/uploads\/([^/]+)\//)
+    return match ? match[1] : null
+  }, [])
+
+  const getConversationSessionId = useCallback((conv) => {
+    if (!conv) return null
+    if (conv.sessionId) return conv.sessionId
+    const fileSession = conv.files?.find(f => f.sessionId)?.sessionId
+    if (fileSession) return fileSession
+    const fileWithUrl = conv.files?.find(f => f.url)
+    const urlSession = extractSessionIdFromUrl(fileWithUrl?.url)
+    if (urlSession) return urlSession
+    for (const msg of conv.messages || []) {
+      for (const file of msg.files || []) {
+        if (file.sessionId) return file.sessionId
+        const msgUrlSession = extractSessionIdFromUrl(file.url)
+        if (msgUrlSession) return msgUrlSession
+      }
+    }
+    return null
+  }, [extractSessionIdFromUrl])
+
   // Load conversations from localStorage on mount
   useEffect(() => {
-    const savedConversations = localStorage.getItem('paper2slides_conversations')
+    const savedConversations = localStorage.getItem(storageKey)
     if (savedConversations) {
       try {
         const parsed = JSON.parse(savedConversations)
@@ -53,8 +119,11 @@ const ChatWindow = () => {
       } catch (e) {
         console.error('Error loading conversations:', e)
       }
+    } else {
+      setConversations([])
+      setCurrentConversationId(null)
     }
-  }, [])
+  }, [storageKey])
 
   // Save conversations to localStorage whenever they change
   // Note: blob URLs are temporary and won't work after page reload
@@ -75,9 +144,11 @@ const ChatWindow = () => {
           })
         }))
       }))
-      localStorage.setItem('paper2slides_conversations', JSON.stringify(cleanConversations))
+      localStorage.setItem(storageKey, JSON.stringify(cleanConversations))
+    } else {
+      localStorage.removeItem(storageKey)
     }
-  }, [conversations])
+  }, [conversations, storageKey])
 
   // Cleanup polling intervals when component unmounts
   useEffect(() => {
@@ -89,6 +160,56 @@ const ChatWindow = () => {
       pollIntervalsRef.current.clear()
     }
   }, [])
+
+  // Restore workflow status after refresh
+  useEffect(() => {
+    const restoreWorkflow = async () => {
+      if (!currentConversationId) return
+      const conv = conversations.find(c => c.id === currentConversationId)
+      if (!conv) return
+      const sessionId = getConversationSessionId(conv)
+      if (!sessionId) return
+      if (pollIntervalsRef.current.has(sessionId)) return
+      const { config: latestConfig, hasPendingUserRequest } = getLatestRequestConfig(conv)
+
+      try {
+        const statusResponse = await request(`/api/status/${sessionId}`)
+        if (!statusResponse.ok) return
+        const statusData = await statusResponse.json()
+
+        if (statusData.status === 'completed') {
+          if (!conversationHasResult(conv) && !fetchingResultsRef.current.has(sessionId)) {
+            fetchFinalResult(sessionId, currentConversationId)
+          }
+          return
+        }
+
+        if (statusData.status === 'pending' && !hasPendingUserRequest) return
+        if (
+          statusData.status !== 'running' &&
+          statusData.status !== 'queued' &&
+          statusData.status !== 'pending'
+        ) {
+          if (!hasPendingUserRequest) return
+        }
+
+        const baseWorkflow = buildWorkflow(currentConversationId, latestConfig || conv.config || {})
+        const hydrated = applyStatusToWorkflow(baseWorkflow, statusData)
+        setCurrentWorkflow(hydrated)
+        setIsLoading(true)
+        startStatusPolling(sessionId, currentConversationId)
+      } catch (err) {
+        console.error('Error restoring workflow:', err)
+        if (!hasPendingUserRequest) return
+        const baseWorkflow = buildWorkflow(currentConversationId, latestConfig || conv.config || {})
+        setCurrentWorkflow(baseWorkflow)
+        setIsLoading(true)
+        startStatusPolling(sessionId, currentConversationId)
+      }
+    }
+
+    restoreWorkflow()
+  }, [currentConversationId, conversations, getConversationSessionId, request])
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -130,6 +251,78 @@ const ChatWindow = () => {
     if (ext === 'docx') return 'Word Document'
     if (ext === 'ppt' || ext === 'pptx') return 'PowerPoint'
     return file.type || 'Document'
+  }
+
+  const conversationHasResult = (conv) => {
+    if (!conv) return false
+    const hasMessageResult = (conv.messages || []).some(msg => msg?.pptUrl || msg?.posterUrl)
+    if (hasMessageResult) return true
+    const hasOutputResult = (conv.generatedOutputs || []).some(out => out?.pptUrl || out?.posterUrl)
+    return hasOutputResult
+  }
+
+  const getLatestRequestConfig = (conv) => {
+    if (!conv) return { config: null, hasPendingUserRequest: false }
+    const messages = conv.messages || []
+    const lastMessage = messages.length ? messages[messages.length - 1] : null
+    const hasPendingUserRequest = Boolean(lastMessage && lastMessage.role === 'user' && lastMessage.config)
+    let latestConfig = conv.config || null
+
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]
+      if (msg.role === 'user' && msg.config) {
+        latestConfig = msg.config
+        break
+      }
+    }
+
+    return { config: latestConfig, hasPendingUserRequest }
+  }
+
+  const buildWorkflow = (convId, cfg = {}) => {
+    const outputType = cfg.output ?? output
+    const styleValue = cfg.style ?? style
+    const contentValue = cfg.content ?? content
+
+    return {
+      outputType: outputType,
+      style: styleValue,
+      content: contentValue,
+      conversationId: convId,
+      stages: WORKFLOW_STAGE_DEFS.map(stage => ({ ...stage, status: 'pending' })),
+      currentStep: 'Initializing...'
+    }
+  }
+
+  const applyStatusToWorkflow = (workflow, statusData = {}) => {
+    const stages = statusData.stages || {}
+    const isQueued = statusData.status === 'queued'
+    const queuePosition = statusData.queue_position
+    const baseStages = workflow.stages?.length
+      ? workflow.stages
+      : WORKFLOW_STAGE_DEFS.map(stage => ({ ...stage, status: 'pending' }))
+
+    const newStages = baseStages.map(stage => {
+      const backendStatus = stages[stage.id]
+      let status = 'pending'
+      if (isQueued) status = 'pending'
+      if (backendStatus === 'completed') status = 'completed'
+      else if (backendStatus === 'running') status = 'active'
+      else if (backendStatus === 'failed') status = 'failed'
+      return { ...stage, status }
+    })
+
+    const activeStage = newStages.find(s => s.status === 'active')
+    const currentStep = isQueued
+      ? `Queued${queuePosition ? ` (position ${queuePosition})` : ''}`
+      : (activeStage ? `${activeStage.name}: ${activeStage.description}` : 'Processing...')
+
+    return {
+      ...workflow,
+      stages: newStages,
+      currentStep: currentStep,
+      error: statusData.error
+    }
   }
 
   // Generate display name for generated output
@@ -305,11 +498,11 @@ const ChatWindow = () => {
       }
       // Clear localStorage if no conversations left
       if (filtered.length === 0) {
-        localStorage.removeItem('paper2slides_conversations')
+        localStorage.removeItem(storageKey)
       }
       return filtered
     })
-  }, [currentConversationId])
+  }, [currentConversationId, storageKey])
 
   // Cancel generation function
   const handleCancelGeneration = useCallback(async () => {
@@ -324,11 +517,11 @@ const ChatWindow = () => {
       
       // Send cancel request to backend and clear polling for this session
       // Get session_id from conversation files
-      if (currentConversation && conversationFiles.length > 0) {
-        const sessionId = conversationFiles[0]?.sessionId
+      if (currentConversation) {
+        const sessionId = getConversationSessionId(currentConversation)
         if (sessionId) {
           try {
-            await fetch(`/api/cancel/${sessionId}`, { method: 'POST' })
+            await request(`/api/cancel/${sessionId}`, { method: 'POST' })
             console.log('Cancellation request sent to backend')
             
             // Clear polling interval for this session
@@ -351,7 +544,7 @@ const ChatWindow = () => {
       // Note: The cancel message will be added in the catch block when AbortError is caught
       // Files with blobUrl will remain available for preview
     }
-  }, [currentConversation, conversationFiles])
+  }, [currentConversation, getConversationSessionId, request])
 
   // Fetch final result when pipeline completes
   const fetchFinalResult = async (sessionId, convId) => {
@@ -364,26 +557,32 @@ const ChatWindow = () => {
     fetchingResultsRef.current.add(sessionId)
     
     try {
-      const resultResponse = await fetch(`/api/result/${sessionId}`)
+      const resultResponse = await request(`/api/result/${sessionId}`)
       if (resultResponse.ok) {
         const resultData = await resultResponse.json()
+        const conv = conversations.find(c => c.id === convId)
+        const alreadyHasMessageResult = (conv?.messages || []).some(msg => {
+          const samePpt = msg?.pptUrl && resultData.ppt_url && msg.pptUrl === resultData.ppt_url
+          const samePoster = msg?.posterUrl && resultData.poster_url && msg.posterUrl === resultData.poster_url
+          return samePpt || samePoster
+        })
         
         // Add assistant message with results
-        const assistantMessage = {
-          id: generateId(),
-          role: 'assistant',
-          content: resultData.message || '',  // Empty string to not show success message
-          slides: resultData.slides || [],
-          pptUrl: resultData.ppt_url || null,
-          posterUrl: resultData.poster_url || null,
-          config: { content, style, output, length, density, fastMode },
-          timestamp: new Date().toISOString()
+        if (!alreadyHasMessageResult) {
+          const assistantMessage = {
+            id: generateId(),
+            role: 'assistant',
+            content: resultData.message || '',  // Empty string to not show success message
+            slides: resultData.slides || [],
+            pptUrl: resultData.ppt_url || null,
+            posterUrl: resultData.poster_url || null,
+            config: { content, style, output, length, density, fastMode },
+            timestamp: new Date().toISOString()
+          }
+          addMessage(convId, assistantMessage)
         }
         
-        addMessage(convId, assistantMessage)
-        
         // Add generated output to conversation (check for duplicates first)
-        const conv = conversations.find(c => c.id === convId)
         const generatedOutput = {
           id: generateId(),
           outputType: output,
@@ -455,8 +654,78 @@ const ChatWindow = () => {
     }
   }
 
+  const startStatusPolling = (sessionId, convId, logPrefix = '[Status Poll]') => {
+    if (!sessionId) return
+
+    if (pollIntervalsRef.current.has(sessionId)) {
+      clearInterval(pollIntervalsRef.current.get(sessionId))
+    }
+
+    const statusPollInterval = setInterval(async () => {
+      try {
+        const statusResponse = await request(`/api/status/${sessionId}`)
+        if (statusResponse.ok) {
+          const statusData = await statusResponse.json()
+          const stages = statusData.stages || {}
+
+          console.log(logPrefix, sessionId.substring(0, 8), 'stages:', stages)
+
+          // Update workflow based on backend stages
+          setCurrentWorkflow(prev => {
+            // Don't clear workflow if prev is null - keep the last known state
+            if (!prev) {
+              console.warn('Workflow state is null during polling, skipping update')
+              return prev
+            }
+            return applyStatusToWorkflow(prev, statusData)
+          })
+
+          // Check if all completed or any failed
+          const allCompleted = Object.values(stages).every(s => s === 'completed')
+          const anyFailed = Object.values(stages).some(s => s === 'failed')
+
+          if (allCompleted || anyFailed) {
+            // Clear only this session's polling interval FIRST
+            const intervalId = pollIntervalsRef.current.get(sessionId)
+            if (intervalId) {
+              clearInterval(intervalId)
+              pollIntervalsRef.current.delete(sessionId)
+              console.log(`Stopped polling for session ${sessionId.substring(0, 8)}`)
+            }
+
+            // If all completed, fetch the final result (only if not already fetching)
+            if (allCompleted && !fetchingResultsRef.current.has(sessionId)) {
+              fetchFinalResult(sessionId, convId)
+            } else if (anyFailed) {
+              // If failed, add error message and clear workflow
+              const errorMessage = {
+                id: generateId(),
+                role: 'assistant',
+                content: `Generation failed: ${statusData.error || 'Unknown error occurred'}`,
+                isError: true,
+                timestamp: new Date().toISOString()
+              }
+              addMessage(convId, errorMessage)
+              setCurrentWorkflow(null)
+              setIsLoading(false)
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Error polling status:', err)
+      }
+    }, 1500) // Poll every 1.5 seconds
+
+    // Store interval for this specific session
+    pollIntervalsRef.current.set(sessionId, statusPollInterval)
+  }
+
   const handleSendMessage = async (text, files) => {
     if (!text.trim() && files.length === 0) return
+    if (hasPendingRequest) {
+      alert('A request is already in progress. Please wait for it to complete.')
+      return
+    }
 
     // Create new conversation if none exists, or reuse empty one
     let convId = currentConversationId
@@ -536,19 +805,7 @@ const ChatWindow = () => {
     setIsLoading(true)
 
     // Initialize workflow with correct backend stages
-    const workflow = {
-      outputType: output,
-      style: style,
-      content: content,
-      conversationId: convId, // Track which conversation this workflow belongs to
-      stages: [
-        { id: 'rag', name: 'RAG', status: 'pending', description: 'Building knowledge graph from documents' },
-        { id: 'summary', name: 'Summary', status: 'pending', description: 'Extracting and summarizing key content' },
-        { id: 'plan', name: 'Plan', status: 'pending', description: 'Planning content structure and sections' },
-        { id: 'generate', name: 'Generate', status: 'pending', description: 'Generating final slides/poster' }
-      ],
-      currentStep: 'Initializing...'
-    }
+    const workflow = buildWorkflow(convId, { content, style, output })
     setCurrentWorkflow(workflow)
 
     try {
@@ -574,7 +831,7 @@ const ChatWindow = () => {
         formData.append('files', file)
       })
 
-      const response = await fetch('/api/chat', {
+      const response = await request('/api/chat', {
         method: 'POST',
         body: formData,
         signal: abortControllerRef.current.signal
@@ -586,7 +843,7 @@ const ChatWindow = () => {
           // Session conflict - another session is running
           throw new Error(errorData.detail || 'Another session is already running. Please wait for it to complete.')
         }
-        throw new Error(`HTTP error! status: ${response.status}`)
+        throw new Error(errorData.detail || `HTTP error! status: ${response.status}`)
       }
 
       const data = await response.json()
@@ -596,88 +853,7 @@ const ChatWindow = () => {
       
       // Start polling for status updates
       if (sessionId) {
-        // Clear any existing polling for this session
-        if (pollIntervalsRef.current.has(sessionId)) {
-          clearInterval(pollIntervalsRef.current.get(sessionId))
-        }
-        
-        const statusPollInterval = setInterval(async () => {
-          try {
-            const statusResponse = await fetch(`/api/status/${sessionId}`)
-            if (statusResponse.ok) {
-              const statusData = await statusResponse.json()
-              const stages = statusData.stages || {}
-              
-              console.log('[Status Poll]', sessionId.substring(0, 8), 'stages:', stages)
-              
-              // Update workflow based on backend stages
-              setCurrentWorkflow(prev => {
-                // Don't clear workflow if prev is null - keep the last known state
-                // This can happen if there's a race condition with state updates
-                if (!prev) {
-                  console.warn('Workflow state is null during polling, skipping update')
-                  return prev
-                }
-                
-                const newStages = prev.stages.map(stage => {
-                  const backendStatus = stages[stage.id]
-                  let status = 'pending'
-                  if (backendStatus === 'completed') status = 'completed'
-                  else if (backendStatus === 'running') status = 'active'
-                  else if (backendStatus === 'failed') status = 'failed'
-                  return { ...stage, status }
-                })
-                
-                // Determine current step
-                const activeStage = newStages.find(s => s.status === 'active')
-                const currentStep = activeStage ? `${activeStage.name}: ${activeStage.description}` : 'Processing...'
-                
-                return {
-                  ...prev,
-                  stages: newStages,
-                  currentStep: currentStep,
-                  error: statusData.error
-                }
-              })
-              
-              // Check if all completed or any failed
-              const allCompleted = Object.values(stages).every(s => s === 'completed')
-              const anyFailed = Object.values(stages).some(s => s === 'failed')
-              
-              if (allCompleted || anyFailed) {
-                // Clear only this session's polling interval FIRST
-                const intervalId = pollIntervalsRef.current.get(sessionId)
-                if (intervalId) {
-                  clearInterval(intervalId)
-                  pollIntervalsRef.current.delete(sessionId)
-                  console.log(`Stopped polling for session ${sessionId.substring(0, 8)}`)
-                }
-                
-                // If all completed, fetch the final result (only if not already fetching)
-                if (allCompleted && !fetchingResultsRef.current.has(sessionId)) {
-                  fetchFinalResult(sessionId, convId)
-                } else if (anyFailed) {
-                  // If failed, add error message and clear workflow
-                  const errorMessage = {
-                    id: generateId(),
-                    role: 'assistant',
-                    content: `Generation failed: ${statusData.error || 'Unknown error occurred'}`,
-                    isError: true,
-                    timestamp: new Date().toISOString()
-                  }
-                  addMessage(convId, errorMessage)
-                  setCurrentWorkflow(null)
-                  setIsLoading(false)
-                }
-              }
-            }
-          } catch (err) {
-            console.error('Error polling status:', err)
-          }
-        }, 1500) // Poll every 1.5 seconds
-        
-        // Store interval for this specific session
-        pollIntervalsRef.current.set(sessionId, statusPollInterval)
+        startStatusPolling(sessionId, convId, '[Status Poll]')
       }
 
       // Update conversation files and messages with URLs from backend
@@ -692,7 +868,7 @@ const ChatWindow = () => {
                 if (file.blobUrl) {
                   URL.revokeObjectURL(file.blobUrl)
                 }
-                return { ...file, url: uploadedFile.url, sessionId: data.session_id, blobUrl: null }
+                return { ...file, url: uploadedFile.url, sessionId: data.session_id, hash: uploadedFile.hash, blobUrl: null }
               }
               return file
             })
@@ -706,7 +882,7 @@ const ChatWindow = () => {
                     if (file.blobUrl) {
                       URL.revokeObjectURL(file.blobUrl)
                     }
-                    return { ...file, url: uploadedFile.url, blobUrl: null }
+                    return { ...file, url: uploadedFile.url, sessionId: data.session_id, hash: uploadedFile.hash, blobUrl: null }
                   }
                   return file
                 })
@@ -715,7 +891,7 @@ const ChatWindow = () => {
               return msg
             })
             
-            return { ...conv, files: updatedFiles, messages: updatedMessages }
+            return { ...conv, sessionId: data.session_id, files: updatedFiles, messages: updatedMessages }
           }
           return conv
         }))
@@ -773,13 +949,67 @@ const ChatWindow = () => {
       alert('Please upload files first before generating.')
       return
     }
+
+    if (hasPendingRequest) {
+      alert('A request is already in progress. Please wait for it to complete.')
+      return
+    }
     
-    // Get session_id from the first file (all files in a conversation share the same session)
-    const sessionId = conversationFiles[0]?.sessionId
+    // Get session_id from conversation or try to recover from uploads
+    let sessionId = getConversationSessionId(currentConversation)
+    let recoveredHash = null
+    let recoveredFilename = null
     
+    if (!sessionId && conversationFiles.length > 0) {
+      const fallbackFile = conversationFiles.find(f => f.name || f.filename)
+      const filename = fallbackFile?.name || fallbackFile?.filename
+      if (filename) {
+        recoveredFilename = filename
+        const params = new URLSearchParams({ filename })
+        if (fallbackFile?.size) params.append('size', String(fallbackFile.size))
+        if (fallbackFile?.hash) params.append('hash', fallbackFile.hash)
+        try {
+          const lookupResponse = await request(`/api/session/lookup?${params.toString()}`)
+          if (lookupResponse.ok) {
+            const lookupData = await lookupResponse.json()
+            sessionId = lookupData.session_id
+            recoveredHash = lookupData.hash || null
+          }
+        } catch (error) {
+          console.warn('Failed to recover session ID:', error)
+        }
+      }
+    }
+
     if (!sessionId) {
       alert('Session ID not found. Please upload files again.')
       return
+    }
+
+    // Persist recovered session_id (and file URLs) back into conversation state
+    if (!getConversationSessionId(currentConversation)) {
+      setConversations(prev => prev.map(conv => {
+        if (conv.id !== currentConversationId) return conv
+        const updatedFiles = (conv.files || []).map(file => {
+          const name = file.name || file.filename
+          if (!name) return file
+          const url = file.url || `/api/uploads/${sessionId}/${name}`
+          const hash = file.hash || (recoveredHash && recoveredFilename === name ? recoveredHash : undefined)
+          return { ...file, url, sessionId, hash }
+        })
+        const updatedMessages = (conv.messages || []).map(msg => {
+          if (!msg.files || msg.files.length === 0) return msg
+          const updatedMsgFiles = msg.files.map(file => {
+            const name = file.name || file.filename
+            if (!name) return file
+            const url = file.url || `/api/uploads/${sessionId}/${name}`
+            const hash = file.hash || (recoveredHash && recoveredFilename === name ? recoveredHash : undefined)
+            return { ...file, url, sessionId, hash }
+          })
+          return { ...msg, files: updatedMsgFiles }
+        })
+        return { ...conv, sessionId, files: updatedFiles, messages: updatedMessages }
+      }))
     }
 
     const userMessage = {
@@ -796,19 +1026,7 @@ const ChatWindow = () => {
     setIsLoading(true)
 
     // Initialize workflow with correct backend stages
-    const workflow = {
-      outputType: output,
-      style: style,
-      content: content,
-      conversationId: currentConversationId, // Track which conversation this workflow belongs to
-      stages: [
-        { id: 'rag', name: 'RAG', status: 'pending', description: 'Building knowledge graph from documents' },
-        { id: 'summary', name: 'Summary', status: 'pending', description: 'Extracting and summarizing key content' },
-        { id: 'plan', name: 'Plan', status: 'pending', description: 'Planning content structure and sections' },
-        { id: 'generate', name: 'Generate', status: 'pending', description: 'Generating final slides/poster' }
-      ],
-      currentStep: 'Initializing...'
-    }
+    const workflow = buildWorkflow(currentConversationId, { content, style, output })
     setCurrentWorkflow(workflow)
 
     try {
@@ -832,7 +1050,7 @@ const ChatWindow = () => {
         formData.append('fast_mode', fastMode ? 'true' : 'false')
       }
 
-      const response = await fetch('/api/chat', {
+      const response = await request('/api/chat', {
         method: 'POST',
         body: formData,
         signal: abortControllerRef.current.signal
@@ -852,88 +1070,7 @@ const ChatWindow = () => {
       // Start polling for status updates using the sessionId
       // Note: Don't clear the interval here! Let it run until all stages complete
       if (sessionId) {
-        // Clear any existing polling for this session
-        if (pollIntervalsRef.current.has(sessionId)) {
-          clearInterval(pollIntervalsRef.current.get(sessionId))
-        }
-        
-        const statusPollInterval = setInterval(async () => {
-          try {
-            const statusResponse = await fetch(`/api/status/${sessionId}`)
-            if (statusResponse.ok) {
-              const statusData = await statusResponse.json()
-              const stages = statusData.stages || {}
-              
-              console.log('[Regenerate Status Poll]', sessionId.substring(0, 8), 'stages:', stages)
-              
-              // Update workflow based on backend stages
-              setCurrentWorkflow(prev => {
-                // Don't clear workflow if prev is null - keep the last known state
-                // This can happen if there's a race condition with state updates
-                if (!prev) {
-                  console.warn('Workflow state is null during polling, skipping update')
-                  return prev
-                }
-                
-                const newStages = prev.stages.map(stage => {
-                  const backendStatus = stages[stage.id]
-                  let status = 'pending'
-                  if (backendStatus === 'completed') status = 'completed'
-                  else if (backendStatus === 'running') status = 'active'
-                  else if (backendStatus === 'failed') status = 'failed'
-                  return { ...stage, status }
-                })
-                
-                // Determine current step
-                const activeStage = newStages.find(s => s.status === 'active')
-                const currentStep = activeStage ? `${activeStage.name}: ${activeStage.description}` : 'Processing...'
-                
-                return {
-                  ...prev,
-                  stages: newStages,
-                  currentStep: currentStep,
-                  error: statusData.error
-                }
-              })
-              
-              // Check if all completed or any failed
-              const allCompleted = Object.values(stages).every(s => s === 'completed')
-              const anyFailed = Object.values(stages).some(s => s === 'failed')
-              
-              if (allCompleted || anyFailed) {
-                // Clear only this session's polling interval FIRST
-                const intervalId = pollIntervalsRef.current.get(sessionId)
-                if (intervalId) {
-                  clearInterval(intervalId)
-                  pollIntervalsRef.current.delete(sessionId)
-                  console.log(`Stopped polling for session ${sessionId.substring(0, 8)}`)
-                }
-                
-                // If all completed, fetch the final result (only if not already fetching)
-                if (allCompleted && !fetchingResultsRef.current.has(sessionId)) {
-                  fetchFinalResult(sessionId, currentConversationId)
-                } else if (anyFailed) {
-                  // If failed, add error message and clear workflow
-                  const errorMessage = {
-                    id: generateId(),
-                    role: 'assistant',
-                    content: `Generation failed: ${statusData.error || 'Unknown error occurred'}`,
-                    isError: true,
-                    timestamp: new Date().toISOString()
-                  }
-                  addMessage(currentConversationId, errorMessage)
-                  setCurrentWorkflow(null)
-                  setIsLoading(false)
-                }
-              }
-            }
-          } catch (err) {
-            console.error('Error polling status:', err)
-          }
-        }, 1500) // Poll every 1.5 seconds
-        
-        // Store interval for this specific session
-        pollIntervalsRef.current.set(sessionId, statusPollInterval)
+        startStatusPolling(sessionId, currentConversationId, '[Regenerate Status Poll]')
       }
 
     } catch (error) {
@@ -980,7 +1117,7 @@ const ChatWindow = () => {
   }
 
   return (
-    <div className="flex h-full w-full bg-gradient-to-br from-purple-50 via-pink-50 to-purple-100 dark:bg-gradient-to-br dark:from-purple-900/20 dark:via-pink-900/20 dark:to-purple-900/30 p-4 gap-4">
+    <div className="flex h-full w-full bg-gradient-to-br from-blue-50 via-sky-50 to-blue-100 dark:bg-gradient-to-br dark:from-blue-900/20 dark:via-sky-900/20 dark:to-blue-900/30 p-4 gap-4">
       {/* Left Panel - Conversation List */}
       {showLeftPanel && (
         <div className="w-80 flex-shrink-0">
@@ -1004,18 +1141,18 @@ const ChatWindow = () => {
             {!showLeftPanel && (
               <button
                 onClick={() => setShowLeftPanel(true)}
-                className="p-2 rounded-lg hover:bg-purple-50 dark:hover:bg-gray-800 transition-colors"
+                className="p-2 rounded-lg hover:bg-blue-50 dark:hover:bg-gray-800 transition-colors"
                 title="Show sidebar"
               >
                 <PanelLeftOpen className="w-5 h-5 text-gray-600 dark:text-gray-400" />
               </button>
             )}
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center shadow-lg">
-              <span className="text-white text-sm font-bold">P2S</span>
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-sky-500 flex items-center justify-center shadow-lg">
+              <span className="text-white text-sm font-bold">KBF</span>
             </div>
             <div>
               <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-                Paper2Slides
+                K-BioFoundry
               </h1>
               {currentConversation && (
                 <p className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]">
@@ -1025,42 +1162,73 @@ const ChatWindow = () => {
             </div>
           </div>
 
-          {/* Current conversation files indicator */}
-          {conversationFiles.length > 0 && (
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-              <FileText className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-              <span className="text-sm text-purple-700 dark:text-purple-300">
-                {conversationFiles.length} file{conversationFiles.length > 1 ? 's' : ''}
-              </span>
-            </div>
-          )}
+          <div className="flex items-center gap-3">
+            {/* Current conversation files indicator */}
+            {conversationFiles.length > 0 && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+                <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span className="text-sm text-blue-700 dark:text-blue-300">
+                  {conversationFiles.length} file{conversationFiles.length > 1 ? 's' : ''}
+                </span>
+              </div>
+            )}
+
+            {authEnabled && user && (
+              <div className="flex items-center gap-2 rounded-2xl border border-blue-100 bg-blue-50/70 px-3 py-2">
+                <div className="hidden text-right sm:block">
+                  <div className="text-sm font-semibold text-slate-900">{user.name || user.username}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {user.role === 'admin' ? 'KBF Admin' : (user.email || user.username)}
+                  </div>
+                </div>
+                {onOpenAccount ? (
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    className="rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:border-blue-300 hover:bg-blue-100"
+                  >
+                    Account
+                  </button>
+                ) : null}
+                {onLogout ? (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    Logout
+                  </button>
+                ) : null}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Messages Area */}
-        <div className="flex-1 overflow-y-auto bg-gradient-to-b from-white to-purple-50/30 dark:from-gray-900 dark:to-purple-900/10">
+        <div className="flex-1 overflow-y-auto bg-gradient-to-b from-white to-blue-50/30 dark:from-gray-900 dark:to-blue-900/10">
           <div className="max-w-4xl mx-auto px-4">
             {!currentConversation ? (
               <div className="flex flex-col items-center justify-center h-full min-h-[50vh] text-center">
-                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center mb-6 shadow-xl">
-                  <span className="text-white text-3xl font-bold">P2S</span>
+                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-blue-500 to-sky-500 flex items-center justify-center mb-6 shadow-xl">
+                  <span className="text-white text-3xl font-bold">KBF</span>
                 </div>
                 <h2 className="text-3xl font-bold text-gray-900 dark:text-gray-100 mb-3">
-                  Welcome to Paper2Slides
+                  Welcome to K-BioFoundry
                 </h2>
                 <p className="text-base text-gray-600 dark:text-gray-400 max-w-xl mb-6">
                   Upload your documents <span className="whitespace-nowrap">(PDF, DOC, DOCX, Markdown)</span> and I'll transform them into stunning presentations
                 </p>
                 <button
                   onClick={handleNewConversation}
-                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-medium shadow-lg hover:shadow-xl transition-all"
+                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white font-medium shadow-lg hover:shadow-xl transition-all"
                 >
                   Start New Conversation
                 </button>
               </div>
             ) : messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full min-h-[50vh] text-center">
-                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center mb-6 shadow-xl">
-                  <span className="text-white text-3xl font-bold">P2S</span>
+                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-blue-500 to-sky-500 flex items-center justify-center mb-6 shadow-xl">
+                  <span className="text-white text-3xl font-bold">KBF</span>
                 </div>
                 <h2 className="text-3xl font-bold text-gray-900 dark:text-gray-100 mb-3">
                   Ready to create your presentation
@@ -1069,24 +1237,24 @@ const ChatWindow = () => {
                   Upload your documents <span className="whitespace-nowrap">(PDF, DOC, DOCX, Markdown)</span> to get started
                 </p>
                 {conversationFiles.length > 0 && (
-                  <div className="mt-6 p-4 bg-purple-50 dark:bg-purple-900/20 rounded-xl">
-                    <p className="text-sm text-purple-700 dark:text-purple-300 mb-3">
+                  <div className="mt-6 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl">
+                    <p className="text-sm text-blue-700 dark:text-blue-300 mb-3">
                       This conversation has {conversationFiles.length} file{conversationFiles.length > 1 ? 's' : ''}:
                     </p>
                     <div className="flex flex-wrap gap-3">
                       {conversationFiles.map((file, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-gray-800 border border-purple-200 dark:border-purple-700 rounded-lg text-xs relative group"
+                          className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-gray-800 border border-blue-200 dark:border-blue-700 rounded-lg text-xs relative group"
                         >
-                          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-500 via-pink-500 to-rose-500 flex items-center justify-center flex-shrink-0 shadow-sm">
+                          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 via-sky-500 to-blue-500 flex items-center justify-center flex-shrink-0 shadow-sm">
                             <FileText className="w-4 h-4 text-white" />
                           </div>
                           <span className="text-gray-700 dark:text-gray-300 pr-6">{file.name}</span>
                           <button
                             type="button"
                             onClick={() => openPreview(file)}
-                            className="absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/50 hover:bg-purple-200 dark:hover:bg-purple-900 text-purple-600 dark:text-purple-300 transition-all opacity-0 group-hover:opacity-100"
+                            className="absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/50 hover:bg-blue-200 dark:hover:bg-blue-900 text-blue-600 dark:text-blue-300 transition-all opacity-0 group-hover:opacity-100"
                             title="Preview file"
                           >
                             <Eye className="w-3 h-3" />
@@ -1127,9 +1295,9 @@ const ChatWindow = () => {
               setDensity={setDensity}
               fastMode={fastMode}
               setFastMode={setFastMode}
-              compact={messages.length > 0}
+              compact={hasConversationContext}
               onRegenerate={handleRegenerate}
-              isLoading={isLoading}
+              isLoading={isBusy}
             />
           </div>
         )}
@@ -1138,7 +1306,7 @@ const ChatWindow = () => {
         {currentConversation && (
           <MessageInput
             onSendMessage={handleSendMessage} 
-            isLoading={isLoading}
+            isLoading={isBusy}
             outputType={output}
             style={style}
             preSelectedFiles={[]}
@@ -1176,7 +1344,7 @@ const ChatWindow = () => {
                   <a
                     href={output.pptUrl || output.posterUrl}
                     download
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white text-xs rounded-lg transition-all"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white text-xs rounded-lg transition-all"
                   >
                     <Download className="w-3 h-3" />
                     Download
@@ -1200,7 +1368,7 @@ const ChatWindow = () => {
           >
             {/* Modal Header */}
             <div className="flex items-center gap-4 px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-purple-500 via-pink-500 to-rose-500 flex items-center justify-center shadow-lg">
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 via-sky-500 to-blue-500 flex items-center justify-center shadow-lg">
                 <FileText className="w-6 h-6 text-white" />
               </div>
               <div className="flex-1 min-w-0">
@@ -1223,7 +1391,7 @@ const ChatWindow = () => {
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center h-[40vh] text-center">
-                  <div className="w-28 h-28 rounded-3xl bg-gradient-to-br from-purple-500 via-pink-500 to-rose-500 flex items-center justify-center mb-6 shadow-xl">
+                  <div className="w-28 h-28 rounded-3xl bg-gradient-to-br from-blue-500 via-sky-500 to-blue-500 flex items-center justify-center mb-6 shadow-xl">
                     <FileText className="w-14 h-14 text-white" />
                   </div>
                   <h4 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
@@ -1250,7 +1418,7 @@ const ChatWindow = () => {
             <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
               <button
                 onClick={closePreview}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-medium transition-all"
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white font-medium transition-all"
               >
                 Close
               </button>
