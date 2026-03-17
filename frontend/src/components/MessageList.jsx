@@ -1,10 +1,23 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import SlidePreview from './SlidePreview'
 import { Download, AlertCircle, CheckCircle2, Circle, Loader2, Eye, FileText, X, StopCircle } from 'lucide-react'
+import { fetchProtectedAssetUrl } from '../lib/protected-assets'
 
-const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCancelGeneration, conversationId }) => {
+const MessageList = ({
+  messages,
+  uploadedFiles,
+  currentWorkflow,
+  isLoading,
+  onCancelGeneration,
+  conversationId,
+  apiFetch,
+  onDownloadAsset,
+}) => {
   const [previewFile, setPreviewFile] = useState(null)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false)
+  const [protectedPreviewUrls, setProtectedPreviewUrls] = useState({})
+  const protectedPreviewUrlsRef = useRef({})
+  const loadingPreviewUrlsRef = useRef(new Set())
   
   const openPreview = (file) => {
     setPreviewFile(file)
@@ -13,6 +26,50 @@ const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCa
   const closePreview = () => {
     setPreviewFile(null)
   }
+
+  useEffect(() => {
+    return () => {
+      Object.values(protectedPreviewUrlsRef.current).forEach((url) => {
+        URL.revokeObjectURL(url)
+      })
+      protectedPreviewUrlsRef.current = {}
+    }
+  }, [])
+
+  const ensureProtectedPreviewUrl = useCallback(async (url) => {
+    if (!url || typeof apiFetch !== 'function') return
+    if (protectedPreviewUrlsRef.current[url] || loadingPreviewUrlsRef.current.has(url)) return
+
+    loadingPreviewUrlsRef.current.add(url)
+    try {
+      const objectUrl = await fetchProtectedAssetUrl(url, apiFetch)
+      setProtectedPreviewUrls((prev) => {
+        if (prev[url]) {
+          URL.revokeObjectURL(objectUrl)
+          return prev
+        }
+        const next = { ...prev, [url]: objectUrl }
+        protectedPreviewUrlsRef.current = next
+        return next
+      })
+    } catch (error) {
+      console.error('Failed to load protected preview asset:', error)
+    } finally {
+      loadingPreviewUrlsRef.current.delete(url)
+    }
+  }, [apiFetch])
+
+  useEffect(() => {
+    const posterUrls = messages
+      .filter((message) => message?.role === 'assistant' && message?.posterUrl)
+      .map((message) => message.posterUrl)
+
+    posterUrls.forEach((url) => {
+      if (!protectedPreviewUrlsRef.current[url]) {
+        ensureProtectedPreviewUrl(url)
+      }
+    })
+  }, [ensureProtectedPreviewUrl, messages])
 
   const formatFileSize = (bytes) => {
     if (!bytes) return 'Unknown size'
@@ -268,9 +325,6 @@ const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCa
                       </div>
                     )}
 
-                    {/* Slides preview removed - PDF viewer below provides navigation */}
-                    {console.log('Assistant message data:', round.assistantMessage)}
-
                     {(round.assistantMessage.pptUrl || round.assistantMessage.posterUrl) && (
                       <div className="mt-4 pt-4 border-t border-blue-100 dark:border-blue-800/30">
                         {/* Slides PDF Preview - Show PDF viewer */}
@@ -292,10 +346,15 @@ const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCa
                           <div className="mb-4">
                             <div className="relative rounded-xl overflow-hidden shadow-2xl bg-gray-50 dark:bg-gray-800">
                               <img
-                                src={round.assistantMessage.posterUrl}
+                                src={protectedPreviewUrls[round.assistantMessage.posterUrl] || round.assistantMessage.posterUrl}
                                 alt="Generated Poster"
                                 className="w-full h-auto"
                                 style={{ maxHeight: '80vh', objectFit: 'contain' }}
+                                onError={() => {
+                                  if (!protectedPreviewUrls[round.assistantMessage.posterUrl]) {
+                                    ensureProtectedPreviewUrl(round.assistantMessage.posterUrl)
+                                  }
+                                }}
                               />
                             </div>
                           </div>
@@ -304,24 +363,30 @@ const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCa
                         {/* Download Buttons */}
                         <div className="flex flex-wrap gap-2">
                           {round.assistantMessage.pptUrl && (
-                            <a
-                              href={round.assistantMessage.pptUrl}
-                              download
+                            <button
+                              type="button"
+                              onClick={() => onDownloadAsset?.(
+                                round.assistantMessage.pptDownloadUrl || round.assistantMessage.pptUrl,
+                                'slides.pdf'
+                              )}
                               className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white rounded-xl transition-all text-sm font-medium shadow-lg hover:shadow-xl"
                             >
                               <Download className="w-4 h-4" />
                               <span>Download PDF</span>
-                            </a>
+                            </button>
                           )}
                           {round.assistantMessage.posterUrl && (
-                            <a
-                              href={round.assistantMessage.posterUrl}
-                              download
+                            <button
+                              type="button"
+                              onClick={() => onDownloadAsset?.(
+                                round.assistantMessage.posterDownloadUrl || round.assistantMessage.posterUrl,
+                                'poster.png'
+                              )}
                               className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white rounded-xl transition-all text-sm font-medium shadow-lg hover:shadow-xl"
                             >
                               <Download className="w-4 h-4" />
                               <span>Download Poster</span>
-                            </a>
+                            </button>
                           )}
                         </div>
                       </div>
@@ -586,4 +651,3 @@ const MessageList = ({ messages, uploadedFiles, currentWorkflow, isLoading, onCa
 }
 
 export default MessageList
-

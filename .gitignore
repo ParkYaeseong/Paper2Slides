@@ -61,3 +61,5 @@ outputs/
 # Temporary and test files
 debug.*
 test.*
+.worktrees/
+slides.json

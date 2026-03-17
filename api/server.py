@@ -202,6 +202,38 @@ def _list_supported_session_files(session_dir: Path) -> List[Path]:
     )
 
 
+def _build_output_url(session_id: str, relative_path: str, *, download: bool = False) -> str:
+    """Build a preview or download URL for an output asset."""
+    base_path = "/api/download" if download else "/api/outputs"
+    return f"{base_path}/{session_id}/{relative_path}"
+
+
+def _attach_output_links(
+    response_data: dict,
+    session_id: str,
+    output_type: str,
+    pdf_file: Optional[dict],
+    image_files: List[dict],
+) -> None:
+    """Attach preview/download links for the completed output."""
+    if pdf_file:
+        preview_url = _build_output_url(session_id, pdf_file["relative_path"])
+        download_url = _build_output_url(session_id, pdf_file["relative_path"], download=True)
+        if output_type == "slides":
+            response_data["ppt_url"] = preview_url
+            response_data["ppt_download_url"] = download_url
+        elif output_type == "poster":
+            response_data["poster_url"] = preview_url
+            response_data["poster_download_url"] = download_url
+        return
+
+    if image_files and output_type == "poster":
+        preview_url = _build_output_url(session_id, image_files[0]["relative_path"])
+        download_url = _build_output_url(session_id, image_files[0]["relative_path"], download=True)
+        response_data["poster_url"] = preview_url
+        response_data["poster_download_url"] = download_url
+
+
 def _find_latest_state_for_session(base_dirs: List[Path], session_id: str):
     """Find the latest state.json matching a session_id across base dirs."""
     best_state = None
@@ -328,7 +360,9 @@ class ChatResponse(BaseModel):
     message: str
     slides: Optional[List[dict]] = None
     ppt_url: Optional[str] = None
+    ppt_download_url: Optional[str] = None
     poster_url: Optional[str] = None
+    poster_download_url: Optional[str] = None
     session_id: Optional[str] = None
     uploaded_files: Optional[List[dict]] = None
 
@@ -1119,16 +1153,8 @@ async def get_result(session_id: str, user: Optional[dict] = Depends(get_current
                     for i, img in enumerate(image_files)
                 ],
             }
-            
-            # Add download links
-            if pdf_file:
-                if output_type == "slides":
-                    response_data["ppt_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
-                elif output_type == "poster":
-                    response_data["poster_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
-            elif image_files and output_type == "poster":
-                # If no PDF but has images, use first image as poster
-                response_data["poster_url"] = f"/api/outputs/{session_id}/{image_files[0]['relative_path']}"
+
+            _attach_output_links(response_data, session_id, output_type, pdf_file, image_files)
             
             return JSONResponse(content=response_data)
         
@@ -1204,13 +1230,7 @@ async def get_result(session_id: str, user: Optional[dict] = Depends(get_current
             ],
         }
 
-        if pdf_file:
-            if output_type == "slides":
-                response_data["ppt_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
-            elif output_type == "poster":
-                response_data["poster_url"] = f"/api/outputs/{session_id}/{pdf_file['relative_path']}"
-        elif image_files and output_type == "poster":
-            response_data["poster_url"] = f"/api/outputs/{session_id}/{image_files[0]['relative_path']}"
+        _attach_output_links(response_data, session_id, output_type, pdf_file, image_files)
 
         return JSONResponse(content=response_data)
         
@@ -1240,7 +1260,11 @@ async def get_output_file(session_id: str, filepath: str, user: Optional[dict] =
         raise HTTPException(status_code=403, detail="Access denied")
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path=str(file_path), filename=file_path.name)
+    return FileResponse(
+        path=str(file_path),
+        filename=file_path.name,
+        content_disposition_type="inline",
+    )
 
 
 @app.get("/api/download/{session_id}/{filepath:path}")

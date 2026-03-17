@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { FileText, Download, File, ChevronDown, ChevronRight, Presentation, Image as ImageIcon } from 'lucide-react'
+import { getOutputDownloadUrl } from '../lib/output-links'
 
 const HistoryPanel = ({ history, uploadedDocuments, onSelectFile, onSelectHistoryItem }) => {
   const [expandedItems, setExpandedItems] = useState({})
@@ -141,9 +142,9 @@ const HistoryPanel = ({ history, uploadedDocuments, onSelectFile, onSelectHistor
                             </div>
                           </div>
                         </div>
-                        {(item.pptUrl || item.posterUrl) && (
+                        {getOutputDownloadUrl(item) && (
                           <a
-                            href={item.pptUrl || item.posterUrl}
+                            href={getOutputDownloadUrl(item)}
                             download
                             onClick={(e) => e.stopPropagation()}
                             className="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex-shrink-0"
@@ -238,4 +239,3 @@ const HistoryPanel = ({ history, uploadedDocuments, onSelectFile, onSelectHistor
 }
 
 export default HistoryPanel
-

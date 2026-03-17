@@ -4,6 +4,8 @@ import MessageInput from './MessageInput'
 import ConversationList from './ConversationList'
 import ConfigPanel from './ConfigPanel'
 import { PanelLeftOpen, FileText, Download, Eye, X } from 'lucide-react'
+import { downloadProtectedAsset } from '../lib/protected-assets'
+import { getOutputDownloadUrl, normalizeOutputUrls, normalizeStoredOutput } from '../lib/output-links'
 
 // Generate unique ID
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
@@ -105,16 +107,51 @@ const ChatWindow = ({
     return null
   }, [extractSessionIdFromUrl])
 
+  const normalizeConversation = useCallback((conv) => {
+    let needsResultRefresh = false
+
+    const normalizedMessages = (conv.messages || []).flatMap((msg) => {
+      if (msg.role !== 'assistant') return [msg]
+      const normalized = normalizeStoredOutput(msg)
+      if (normalized.staleResult) {
+        needsResultRefresh = true
+      }
+      if (normalized.staleResult && !normalized.content && !normalized.pptUrl && !normalized.posterUrl) {
+        return []
+      }
+      return [normalized]
+    })
+
+    const normalizedOutputs = (conv.generatedOutputs || []).flatMap((output) => {
+      const normalized = normalizeStoredOutput(output)
+      if (normalized.staleResult) {
+        needsResultRefresh = true
+      }
+      if (!normalized.pptUrl && !normalized.posterUrl) {
+        return []
+      }
+      return [normalized]
+    })
+
+    return {
+      ...conv,
+      messages: normalizedMessages,
+      generatedOutputs: normalizedOutputs,
+      needsResultRefresh,
+    }
+  }, [])
+
   // Load conversations from localStorage on mount
   useEffect(() => {
     const savedConversations = localStorage.getItem(storageKey)
     if (savedConversations) {
       try {
         const parsed = JSON.parse(savedConversations)
-        setConversations(parsed)
+        const normalized = parsed.map(normalizeConversation)
+        setConversations(normalized)
         // Auto-select the most recent conversation
-        if (parsed.length > 0) {
-          setCurrentConversationId(parsed[0].id)
+        if (normalized.length > 0) {
+          setCurrentConversationId(normalized[0].id)
         }
       } catch (e) {
         console.error('Error loading conversations:', e)
@@ -123,7 +160,7 @@ const ChatWindow = ({
       setConversations([])
       setCurrentConversationId(null)
     }
-  }, [storageKey])
+  }, [normalizeConversation, storageKey])
 
   // Save conversations to localStorage whenever they change
   // Note: blob URLs are temporary and won't work after page reload
@@ -131,18 +168,28 @@ const ChatWindow = ({
     if (conversations.length > 0) {
       // Clean up conversations before saving - remove blob URLs
       const cleanConversations = conversations.map(conv => ({
-        ...conv,
+        ...(() => {
+          const { needsResultRefresh, ...cleanConv } = conv
+          return cleanConv
+        })(),
         files: conv.files?.map(f => {
           const { blobUrl, ...cleanFile } = f
           return cleanFile
         }),
         messages: conv.messages?.map(msg => ({
-          ...msg,
+          ...(() => {
+            const { staleResult, ...cleanMsg } = msg
+            return cleanMsg
+          })(),
           files: msg.files?.map(f => {
             const { blobUrl, ...cleanFile } = f
             return cleanFile
           })
-        }))
+        })),
+        generatedOutputs: conv.generatedOutputs?.map(output => {
+          const { staleResult, ...cleanOutput } = output
+          return cleanOutput
+        }),
       }))
       localStorage.setItem(storageKey, JSON.stringify(cleanConversations))
     } else {
@@ -406,6 +453,7 @@ const ChatWindow = ({
         return {
           ...conv,
           messages: [...conv.messages, message],
+          needsResultRefresh: false,
           updatedAt: new Date().toISOString()
         }
       }
@@ -568,14 +616,15 @@ const ChatWindow = ({
         })
         
         // Add assistant message with results
+        const outputUrls = normalizeOutputUrls(resultData)
+
         if (!alreadyHasMessageResult) {
           const assistantMessage = {
             id: generateId(),
             role: 'assistant',
             content: resultData.message || '',  // Empty string to not show success message
             slides: resultData.slides || [],
-            pptUrl: resultData.ppt_url || null,
-            posterUrl: resultData.poster_url || null,
+            ...outputUrls,
             config: { content, style, output, length, density, fastMode },
             timestamp: new Date().toISOString()
           }
@@ -590,8 +639,7 @@ const ChatWindow = ({
           content: content,
           length: output === 'slides' ? length : undefined,
           density: output === 'poster' ? density : undefined,
-          pptUrl: resultData.ppt_url || null,
-          posterUrl: resultData.poster_url || null,
+          ...outputUrls,
           slides: resultData.slides || [],
           sourceFiles: (conv?.files || []).map(f => f.name),
           timestamp: new Date().toISOString()
@@ -616,6 +664,7 @@ const ChatWindow = ({
             return {
               ...conv,
               generatedOutputs: [...existingOutputs, generatedOutput],
+              needsResultRefresh: false,
               updatedAt: new Date().toISOString()
             }
           }
@@ -653,6 +702,25 @@ const ChatWindow = ({
       setIsLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (!currentConversationId) return
+    const conv = conversations.find(c => c.id === currentConversationId)
+    if (!conv?.needsResultRefresh) return
+    const sessionId = getConversationSessionId(conv)
+    if (!sessionId || fetchingResultsRef.current.has(sessionId)) return
+    fetchFinalResult(sessionId, currentConversationId)
+  }, [conversations, currentConversationId, getConversationSessionId])
+
+  const handleDownloadAsset = useCallback(async (url, fallbackName) => {
+    if (!url) return
+    try {
+      await downloadProtectedAsset(url, request, fallbackName)
+    } catch (error) {
+      console.error('Error downloading output asset:', error)
+      alert('다운로드에 실패했습니다. 새로고침 후 다시 시도해주세요.')
+    }
+  }, [request])
 
   const startStatusPolling = (sessionId, convId, logPrefix = '[Status Poll]') => {
     if (!sessionId) return
@@ -1273,6 +1341,8 @@ const ChatWindow = ({
                 isLoading={isLoading}
                 onCancelGeneration={handleCancelGeneration}
                 conversationId={currentConversationId}
+                apiFetch={request}
+                onDownloadAsset={handleDownloadAsset}
               />
             )}
             <div ref={messagesEndRef} />
@@ -1340,15 +1410,18 @@ const ChatWindow = ({
                     hour12: true 
                   })}
                 </div>
-                {(output.pptUrl || output.posterUrl) && (
-                  <a
-                    href={output.pptUrl || output.posterUrl}
-                    download
+                {getOutputDownloadUrl(output) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAsset(
+                      getOutputDownloadUrl(output),
+                      output.outputType === 'poster' ? 'poster.png' : 'slides.pdf'
+                    )}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white text-xs rounded-lg transition-all"
                   >
                     <Download className="w-3 h-3" />
                     Download
-                  </a>
+                  </button>
                 )}
               </div>
             ))}

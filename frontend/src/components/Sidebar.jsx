@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { FileText, Download, ChevronDown, ChevronRight, File } from 'lucide-react'
+import { getOutputDownloadUrl } from '../lib/output-links'
 
 const Sidebar = ({ history, onSelectFile, onClose }) => {
   const [expandedItems, setExpandedItems] = useState({})
@@ -111,9 +112,9 @@ const Sidebar = ({ history, onSelectFile, onClose }) => {
                         </div>
                       </div>
                     </div>
-                    {(item.pptUrl || item.posterUrl) && (
+                    {getOutputDownloadUrl(item) && (
                       <a
-                        href={item.pptUrl || item.posterUrl}
+                        href={getOutputDownloadUrl(item)}
                         download
                         onClick={(e) => e.stopPropagation()}
                         className="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex-shrink-0"
@@ -192,4 +193,3 @@ const Sidebar = ({ history, onSelectFile, onClose }) => {
 }
 
 export default Sidebar
-
