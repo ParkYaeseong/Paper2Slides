@@ -5,16 +5,14 @@ Document parsing, indexing, and querying for slide/poster generation.
 
 import sys
 import asyncio
-import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Callable
 
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from lightrag.llm.openai import openai_complete_if_cache
+from lightrag.llm.openai import openai_complete_if_cache, openai_embed
 from lightrag.utils import EmbeddingFunc
-from openai import AsyncOpenAI
 
 from .config import RAGConfig
 
@@ -118,75 +116,17 @@ class RAGClient:
     def _create_embedding_func(self) -> EmbeddingFunc:
         api = self.config.api
         api_kwargs = self._get_api_kwargs()
-        logger = logging.getLogger(__name__)
-        async_client = AsyncOpenAI(**api_kwargs)
-
-        def _avg_vectors(vectors: List):
-            if not vectors:
-                return []
-            try:
-                import numpy as np
-                return np.mean(np.array(vectors, dtype=float), axis=0).tolist()
-            except Exception:
-                length = len(vectors[0])
-                acc = [0.0] * length
-                for v in vectors:
-                    for i, val in enumerate(v):
-                        acc[i] += float(val)
-                return [v / len(vectors) for v in acc]
-
-        def _normalize_embeddings(texts: List[str], embeddings: List):
-            if len(embeddings) == len(texts):
-                return embeddings
-            if not texts:
-                return embeddings
-            if len(embeddings) > len(texts) and len(embeddings) % len(texts) == 0:
-                factor = len(embeddings) // len(texts)
-                logger.warning(
-                    "Embedding vector count mismatch (expected %d, got %d). "
-                    "Averaging %d vectors per input.",
-                    len(texts),
-                    len(embeddings),
-                    factor,
-                )
-                grouped = []
-                for i in range(len(texts)):
-                    grouped.append(_avg_vectors(embeddings[i * factor : (i + 1) * factor]))
-                return grouped
-            if len(embeddings) > len(texts):
-                logger.warning(
-                    "Embedding vector count mismatch (expected %d, got %d). Truncating extra vectors.",
-                    len(texts),
-                    len(embeddings),
-                )
-                return embeddings[: len(texts)]
-            raise ValueError(
-                f"Embedding vector count mismatch: expected {len(texts)} vectors but got {len(embeddings)} vectors."
-            )
-
-        async def _embed(texts: List[str]):
-            if not texts:
-                try:
-                    import numpy as np
-                    return np.array([], dtype=float)
-                except Exception:
-                    return []
-            response = await async_client.embeddings.create(
-                model=api.embedding_model,
-                input=texts,
-            )
-            embeddings = [item.embedding for item in response.data]
-            normalized = _normalize_embeddings(texts, embeddings)
-            try:
-                import numpy as np
-                return np.array(normalized, dtype=float)
-            except Exception:
-                return normalized
-
+        # openai_embed is already wrapped by @wrap_embedding_func_with_attrs as an EmbeddingFunc
+        # with default embedding_dim=1536. Use openai_embed.func to get the raw async function
+        # and avoid double-wrapping which causes vector count mismatch validation errors.
+        raw_openai_embed = openai_embed.func if hasattr(openai_embed, 'func') else openai_embed
         return EmbeddingFunc(
             embedding_dim=api.embedding_dim,
             max_token_size=api.embedding_max_tokens,
-            func=_embed,
+            func=lambda texts: raw_openai_embed(
+                texts, model=api.embedding_model,
+                **api_kwargs,
+            ),
         )
     
     def _get_rag(self):
