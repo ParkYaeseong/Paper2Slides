@@ -48,14 +48,17 @@ copy paper2slides\.env.example paper2slides\.env
 Edit `paper2slides/.env` and add your API keys:
 
 ```env
-# OpenAI API Key (optional)
-OPENAI_API_KEY=your_openai_api_key_here
+# Gemini API Key for text stages (RAG/summary/plan)
+RAG_LLM_API_KEY=your_gemini_api_key_here
+GOOGLE_GENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_MODEL=gemini-3-flash-preview
+EMBEDDING_MODEL=gemini-embedding-001
 
-# DeepSeek API Key (optional)
-DEEPSEEK_API_KEY=your_deepseek_api_key_here
-
-# Gemini API Key (for image generation)
-GEMINI_API_KEY=your_gemini_api_key_here
+# Gemini API Key for image generation
+IMAGE_GEN_PROVIDER=google
+IMAGE_GEN_API_KEY=your_gemini_api_key_here
+IMAGE_GEN_MODEL=gemini-3.1-flash-image-preview
+IMAGE_GEN_ASPECT_RATIO=16:9
 
 # KBF SSO (optional for protected multi-user deployment)
 PAPER2SLIDES_OIDC_ISSUER=https://sso.k-biofoundrycopilot.duckdns.org/realms/kbf

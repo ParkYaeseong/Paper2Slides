@@ -4,12 +4,13 @@ Content Planner
 import json
 import base64
 import re
+import os
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Any
-from openai import OpenAI
 
 from .config import GenerationInput, OutputType
+from ..llm import DEFAULT_GEMINI_API_BASE_URL, DEFAULT_GEMINI_TEXT_MODEL, create_text_gemini_client
 from ..summary import FigureInfo, TableInfo
 from ..prompts.content_planning import (
     PAPER_SLIDES_PLANNING_PROMPT,
@@ -114,22 +115,23 @@ class ContentPlanner:
     def __init__(
         self,
         api_key: str = None,
-        base_url: str = None,
-        model: str = "gpt-4o",
+        api_base_url: str = None,
+        model: str = DEFAULT_GEMINI_TEXT_MODEL,
         max_tokens: int = None,
     ):
-        import os
         self.api_key = api_key or os.getenv("RAG_LLM_API_KEY", "")
-        self.base_url = base_url or os.getenv("RAG_LLM_BASE_URL")
+        self.api_base_url = api_base_url or os.getenv(
+            "GOOGLE_GENAI_BASE_URL",
+            DEFAULT_GEMINI_API_BASE_URL,
+        )
         self.model = model
         # max_tokens: default 16000, override via RAG_LLM_MAX_TOKENS env or constructor
         # Note: deepseek has 8192 limit, set RAG_LLM_MAX_TOKENS=8192 if using deepseek
         self.max_tokens = max_tokens or int(os.getenv("RAG_LLM_MAX_TOKENS", "16000"))
-        
-        kwargs = {"api_key": self.api_key}
-        if self.base_url:
-            kwargs["base_url"] = self.base_url
-        self.client = OpenAI(**kwargs)
+        self.client = create_text_gemini_client(
+            api_key=self.api_key,
+            api_base_url=self.api_base_url,
+        )
     
     def plan(self, gen_input: GenerationInput) -> ContentPlan:
         """Create a content plan from generation input."""

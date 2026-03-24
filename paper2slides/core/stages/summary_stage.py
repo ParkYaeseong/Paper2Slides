@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Dict
 
+from ...llm import DEFAULT_GEMINI_API_BASE_URL, DEFAULT_GEMINI_TEXT_MODEL, create_text_gemini_client
 from ...utils import load_json, save_json, save_text
 from ..paths import get_rag_checkpoint, get_summary_checkpoint, get_summary_md
 
@@ -14,7 +15,6 @@ logger = logging.getLogger(__name__)
 
 async def run_summary_stage(base_dir: Path, config: Dict) -> Dict:
     """Stage 2: Extract content from RAG results."""
-    from openai import OpenAI
     from paper2slides.summary import extract_paper, extract_general, extract_tables_and_figures, OriginalElements
     from paper2slides.summary.paper import extract_paper_metadata_from_markdown
     
@@ -27,9 +27,9 @@ async def run_summary_stage(base_dir: Path, config: Dict) -> Dict:
     content_type = rag_data.get("content_type", "paper")
     
     api_key = os.getenv("RAG_LLM_API_KEY", "")
-    base_url = os.getenv("RAG_LLM_BASE_URL")
-    model = os.getenv("LLM_MODEL", "gpt-4o-mini")
-    llm_client = OpenAI(api_key=api_key, base_url=base_url)
+    api_base_url = os.getenv("GOOGLE_GENAI_BASE_URL", DEFAULT_GEMINI_API_BASE_URL)
+    model = os.getenv("LLM_MODEL", DEFAULT_GEMINI_TEXT_MODEL)
+    llm_client = create_text_gemini_client(api_key=api_key, api_base_url=api_base_url)
     
     logger.info(f"Extracting content from indexed documents ({content_type})...")
     
@@ -59,7 +59,7 @@ async def run_summary_stage(base_dir: Path, config: Dict) -> Dict:
         content = await extract_paper(
             rag_results=rag_results,
             llm_client=llm_client,
-            model="gpt-4o-mini",
+            model=model,
             parallel=True,
             max_concurrency=5,
         )
@@ -71,7 +71,7 @@ async def run_summary_stage(base_dir: Path, config: Dict) -> Dict:
         content = await extract_general(
             rag_results=all_results,
             llm_client=llm_client,
-            model="gpt-4o-mini",
+            model=model,
         )
         summary_text = content.content
     
@@ -131,4 +131,3 @@ async def run_summary_stage(base_dir: Path, config: Dict) -> Dict:
     save_json(checkpoint_path, result)
     logger.info(f"  Saved: {checkpoint_path}")
     return result
-

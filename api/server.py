@@ -276,6 +276,28 @@ def _auth_enabled() -> bool:
     return OIDC is not None
 
 
+def _schedule_detached_pipeline_task(coro, *, task_name: str):
+    """Schedule long-running pipeline work outside the request lifecycle."""
+    task = asyncio.create_task(coro)
+
+    if not hasattr(app.state, "pipeline_tasks"):
+        app.state.pipeline_tasks = set()
+
+    app.state.pipeline_tasks.add(task)
+
+    def _finalize(done_task):
+        app.state.pipeline_tasks.discard(done_task)
+        try:
+            done_task.result()
+        except asyncio.CancelledError:
+            logger.info(f"Detached pipeline task cancelled: {task_name}")
+        except Exception as exc:  # pragma: no cover - run_pipeline_background handles its own errors
+            logger.error(f"Detached pipeline task failed: {task_name}: {exc}", exc_info=True)
+
+    task.add_done_callback(_finalize)
+    return task
+
+
 def _get_request_user(request: Request) -> Optional[dict]:
     if not _auth_enabled():
         return None
@@ -689,18 +711,20 @@ async def chat(
                 response_data["message"] = "Your request is already queued. Continuing to monitor progress..."
             return JSONResponse(content=response_data)
 
-        background_tasks.add_task(
-            run_pipeline_background,
-            session_id,
-            message,
-            saved_files,
-            content,
-            output_type,
-            style,
-            length,
-            density,
-            fast_mode_bool,
-            session_manager,  # Pass session manager to check for cancellation
+        _schedule_detached_pipeline_task(
+            run_pipeline_background(
+                session_id,
+                message,
+                saved_files,
+                content,
+                output_type,
+                style,
+                length,
+                density,
+                fast_mode_bool,
+                session_manager,  # Pass session manager to check for cancellation
+            ),
+            task_name=f"session {session_id[:8]}",
         )
         
         # Return immediately so frontend can start polling
@@ -981,7 +1005,10 @@ async def run_pipeline_background(
         # Start next queued job if any
         next_job = await session_manager.reserve_next_job()
         if next_job:
-            asyncio.create_task(run_pipeline_background(**next_job))
+            _schedule_detached_pipeline_task(
+                run_pipeline_background(**next_job),
+                task_name=f"queued session {str(next_job.get('session_id') or '')[:8]}",
+            )
 
 
 @app.get("/api/status/{session_id}")

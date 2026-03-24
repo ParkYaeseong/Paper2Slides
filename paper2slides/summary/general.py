@@ -5,8 +5,9 @@ Extract content from RAG results for general documents
 from typing import List
 from dataclasses import dataclass, field
 
+from ..llm import DEFAULT_GEMINI_TEXT_MODEL
+from ..rag import RAGQueryResult
 from .clean import clean_references
-from rag import RAGQueryResult
 
 
 @dataclass
@@ -80,7 +81,7 @@ def merge_answers(
 async def extract_general(
     rag_results: List[RAGQueryResult],
     llm_client=None,
-    model: str = "gpt-4o-mini",
+    model: str = DEFAULT_GEMINI_TEXT_MODEL,
     clean_refs: bool = True,
     skip_llm: bool = True,
 ) -> GeneralContent:
@@ -89,7 +90,7 @@ async def extract_general(
     
     Args:
         rag_results: List of query results
-        llm_client: OpenAI client (optional if skip_llm=True)
+        llm_client: Gemini client (optional if skip_llm=True)
         model: Model to use
         clean_refs: Whether to clean references
         skip_llm: If True, skip LLM extraction and use merged RAG results directly

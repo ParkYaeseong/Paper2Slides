@@ -1,5 +1,7 @@
 from typing import List, Dict, Union, Any, TYPE_CHECKING, TypedDict
 
+from ..llm import create_text_gemini_client
+
 if TYPE_CHECKING:
     from .client import RAGClient
 
@@ -171,8 +173,6 @@ def generate_general_queries(
         overview: Document overview text
         count: Number of queries to generate
     """
-    from openai import OpenAI
-    
     prompt = _GENERATE_GENERAL_QUERIES_PROMPT.format(
         overview=_truncate_overview(overview),
         count=count,
@@ -181,9 +181,9 @@ def generate_general_queries(
     try:
         config = rag_client.config.api
         
-        client = OpenAI(
+        client = create_text_gemini_client(
             api_key=config.llm_api_key,
-            base_url=config.llm_base_url,
+            api_base_url=config.llm_base_url,
         )
         
         response = client.chat.completions.create(
@@ -209,7 +209,7 @@ async def get_general_overview(
     mode: str = "mix",
     max_section_length: int = 0,  # 0 = no truncation
 ) -> str:
-    from summary.clean import clean_references
+    from ..summary.clean import clean_references
     
     overview_parts = []
     

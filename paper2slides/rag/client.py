@@ -11,9 +11,9 @@ from typing import Optional, Dict, Any, List, Callable
 PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from lightrag.llm.openai import openai_complete_if_cache, openai_embed
 from lightrag.utils import EmbeddingFunc
 
+from ..llm import gemini_complete_if_cache, gemini_embed
 from .config import RAGConfig
 
 
@@ -54,11 +54,11 @@ class RAGClient:
         return cls(config=config, lightrag_instance=lightrag_instance)
     
     def _get_api_kwargs(self) -> Dict[str, Any]:
-        """Get API kwargs, only including base_url if it's set."""
+        """Get API kwargs for the native Gemini helpers."""
         api = self.config.api
         kwargs = {"api_key": api.llm_api_key}
         if api.llm_base_url:
-            kwargs["base_url"] = api.llm_base_url
+            kwargs["api_base_url"] = api.llm_base_url
         return kwargs
     
     def _create_llm_func(self) -> Callable:
@@ -67,7 +67,7 @@ class RAGClient:
         
         def func(prompt: str, system_prompt: Optional[str] = None,
                  history_messages: List = None, **kwargs):
-            return openai_complete_if_cache(
+            return gemini_complete_if_cache(
                 api.llm_model, prompt,
                 system_prompt=system_prompt,
                 history_messages=history_messages or [],
@@ -85,7 +85,7 @@ class RAGClient:
                  history_messages: List = None, image_data: Optional[str] = None,
                  messages: Optional[List] = None, **kwargs):
             if messages:
-                return openai_complete_if_cache(
+                return gemini_complete_if_cache(
                     api.llm_model, "",
                     system_prompt=None, history_messages=[],
                     messages=messages,
@@ -93,7 +93,7 @@ class RAGClient:
                     **kwargs,
                 )
             elif image_data:
-                return openai_complete_if_cache(
+                return gemini_complete_if_cache(
                     api.llm_model, "",
                     system_prompt=None, history_messages=[],
                     messages=[
@@ -116,14 +116,10 @@ class RAGClient:
     def _create_embedding_func(self) -> EmbeddingFunc:
         api = self.config.api
         api_kwargs = self._get_api_kwargs()
-        # openai_embed is already wrapped by @wrap_embedding_func_with_attrs as an EmbeddingFunc
-        # with default embedding_dim=1536. Use openai_embed.func to get the raw async function
-        # and avoid double-wrapping which causes vector count mismatch validation errors.
-        raw_openai_embed = openai_embed.func if hasattr(openai_embed, 'func') else openai_embed
         return EmbeddingFunc(
             embedding_dim=api.embedding_dim,
             max_token_size=api.embedding_max_tokens,
-            func=lambda texts: raw_openai_embed(
+            func=lambda texts: gemini_embed(
                 texts, model=api.embedding_model,
                 **api_kwargs,
             ),

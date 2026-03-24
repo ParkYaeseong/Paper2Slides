@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Optional, List
 from dotenv import load_dotenv
 
+from ..llm import DEFAULT_GEMINI_API_BASE_URL, DEFAULT_GEMINI_EMBEDDING_MODEL, DEFAULT_GEMINI_TEXT_MODEL
+
 PROJECT_ROOT = Path(__file__).parent.parent
 
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
@@ -23,7 +25,7 @@ class APIConfig:
     """LLM and Embedding API settings.
     
     API key must be provided via environment variable or explicitly.
-    Base URL is optional (defaults to OpenAI official API).
+    Base URL defaults to the native Gemini REST endpoint.
     """
     
     llm_api_key: str = field(
@@ -32,16 +34,19 @@ class APIConfig:
     """Required. Set via RAG_LLM_API_KEY env var or pass explicitly."""
     
     llm_base_url: Optional[str] = field(
-        default_factory=lambda: os.getenv("RAG_LLM_BASE_URL", None)
+        default_factory=lambda: os.getenv(
+            "GOOGLE_GENAI_BASE_URL",
+            DEFAULT_GEMINI_API_BASE_URL,
+        )
     )
-    """Optional. If None, uses OpenAI official API. Set via RAG_LLM_BASE_URL env var."""
+    """Optional. Set via GOOGLE_GENAI_BASE_URL env var."""
     
     llm_model: str = field(
-        default_factory=lambda: os.getenv("LLM_MODEL", "gpt-4o-mini")
+        default_factory=lambda: os.getenv("LLM_MODEL", DEFAULT_GEMINI_TEXT_MODEL)
     )
     
     embedding_model: str = field(
-        default_factory=lambda: os.getenv("EMBEDDING_MODEL", "text-embedding-3-large")
+        default_factory=lambda: os.getenv("EMBEDDING_MODEL", DEFAULT_GEMINI_EMBEDDING_MODEL)
     )
     embedding_dim: int = field(
         default_factory=lambda: int(os.getenv("EMBEDDING_DIM", "3072"))

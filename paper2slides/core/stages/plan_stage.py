@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Dict
 
+from ...llm import DEFAULT_GEMINI_API_BASE_URL, DEFAULT_GEMINI_TEXT_MODEL
 from ...utils import load_json, save_json
 from ..paths import get_summary_checkpoint, get_plan_checkpoint
 
@@ -58,10 +59,10 @@ async def run_plan_stage(base_dir: Path, config_dir: Path, config: Dict) -> Dict
     
     logger.info("Planning content...")
     api_key = os.getenv("RAG_LLM_API_KEY", "")
-    base_url = os.getenv("RAG_LLM_BASE_URL")
-    model = os.getenv("LLM_MODEL", "gpt-4o")
+    api_base_url = os.getenv("GOOGLE_GENAI_BASE_URL", DEFAULT_GEMINI_API_BASE_URL)
+    model = os.getenv("LLM_MODEL", DEFAULT_GEMINI_TEXT_MODEL)
 
-    planner = ContentPlanner(api_key=api_key, base_url=base_url, model=model)
+    planner = ContentPlanner(api_key=api_key, api_base_url=api_base_url, model=model)
     plan = planner.plan(gen_input)
     
     logger.info(f"  Generated {len(plan.sections)} sections:")
@@ -80,4 +81,3 @@ async def run_plan_stage(base_dir: Path, config_dir: Path, config: Dict) -> Dict
     save_json(checkpoint_path, result)
     logger.info(f"  Saved: {checkpoint_path}")
     return result
-

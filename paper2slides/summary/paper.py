@@ -8,6 +8,7 @@ from typing import Dict, Any, List, TypedDict, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..llm import DEFAULT_GEMINI_TEXT_MODEL
 from .clean import clean_references
 from ..rag import RAGQueryResult
 from ..prompts.paper_extraction import EXTRACT_PROMPTS
@@ -149,14 +150,14 @@ async def _extract_section(
     content: str,
     section: str,
     llm_client,
-    model: str = "gpt-4o-mini",
+    model: str = DEFAULT_GEMINI_TEXT_MODEL,
 ) -> str:
     """Extract structured content for a single section using LLM.
     
     Args:
         content: Merged RAG content for the section
         section: Section name (must be in EXTRACT_PROMPTS)
-        llm_client: OpenAI client
+        llm_client: Gemini client
         model: Model to use
     """
     if not content or len(content) < 100:
@@ -185,7 +186,7 @@ async def _extract_section(
 async def extract_paper(
     rag_results: RAGResults,
     llm_client,
-    model: str = "gpt-4o-mini",
+    model: str = DEFAULT_GEMINI_TEXT_MODEL,
     clean_refs: bool = True,
     parallel: bool = True,
     max_concurrency: int = 5,
@@ -195,7 +196,7 @@ async def extract_paper(
     
     Args:
         rag_results: RAG query results
-        llm_client: OpenAI client
+        llm_client: Gemini client
         model: Model to use
         clean_refs: Whether to clean references from RAG answers
         parallel: If True, process LLM sections in parallel
@@ -325,7 +326,7 @@ If information is missing or unclear for a paper, omit that field.
 async def extract_paper_metadata_from_markdown(
     markdown_paths: List[str],
     llm_client,
-    model: str = "gpt-4o-mini",
+    model: str = DEFAULT_GEMINI_TEXT_MODEL,
     max_chars_per_file: int = 3000,
 ) -> str:
     """

@@ -9,6 +9,7 @@ import asyncio
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from ...llm import DEFAULT_GEMINI_API_BASE_URL, DEFAULT_GEMINI_TEXT_MODEL, create_text_gemini_client
 from ...utils import save_json
 from ..paths import get_rag_checkpoint
 
@@ -122,14 +123,14 @@ async def _run_fast_queries_by_category(
     markdown_content: str,
     markdown_paths: List[str],
     queries_by_category: Dict[str, List[str]],
-    model: str = "gpt-4o",
+    model: str = DEFAULT_GEMINI_TEXT_MODEL,
     max_concurrency: int = 10,
 ) -> Dict[str, List[Dict]]:
     """
-    Fast mode: Direct GPT-4o queries with markdown content and images in original positions
+    Fast mode: Direct Gemini queries with markdown content and images in original positions
     
     Args:
-        client: OpenAI client
+        client: Gemini client
         markdown_content: Complete markdown text
         markdown_paths: List of markdown file paths
         queries_by_category: Queries organized by category
@@ -204,7 +205,7 @@ Please provide a detailed answer based on the content and images above."""
                     "content": user_content
                 })
                 
-                # Call OpenAI API
+                # Call Gemini API
                 response = await asyncio.to_thread(
                     lambda: client.chat.completions.create(
                         model=model,
@@ -315,23 +316,23 @@ async def run_rag_stage(base_dir: Path, config: Dict) -> Dict:
         
         logger.info(f"  Found {len(markdown_paths)} markdown file(s)")
         
-        # Use OpenAI to query markdown content directly
+        # Use the native Gemini endpoint to query markdown content directly
         logger.info("")
-        logger.info(f"Running queries with GPT-4o and images ({content_type})...")
-        
-        from openai import OpenAI
+        logger.info(f"Running queries with Gemini and images ({content_type})...")
         
         api_key = os.getenv("RAG_LLM_API_KEY", "")
-        base_url = os.getenv("RAG_LLM_BASE_URL")
-        client = OpenAI(api_key=api_key, base_url=base_url)
+        api_base_url = os.getenv("GOOGLE_GENAI_BASE_URL", DEFAULT_GEMINI_API_BASE_URL)
+        model = os.getenv("LLM_MODEL", DEFAULT_GEMINI_TEXT_MODEL)
+        client = create_text_gemini_client(api_key=api_key, api_base_url=api_base_url)
         
-        # Execute queries (direct GPT-4o with images in original positions)
+        # Execute queries (direct Gemini with images in original positions)
         if content_type == "paper":
             rag_results = await _run_fast_queries_by_category(
                 client=client,
                 markdown_content="",  # Not used anymore, content is processed inside
                 markdown_paths=markdown_paths,
                 queries_by_category=RAG_PAPER_QUERIES,
+                model=model,
             )
         else:
             raise ValueError("Fast mode currently only supports content_type='paper'")

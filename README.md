@@ -137,6 +137,8 @@ pip install -r requirements.txt
 > Create a `.env` file in `paper2slides/` directory with your API keys. Refer to `paper2slides/.env.example` for the required variables.
 >
 > For the web app SSO deployment, also set `PAPER2SLIDES_OIDC_ISSUER`, `PAPER2SLIDES_OIDC_CLIENT_ID`, and `PAPER2SLIDES_SESSION_SECRET`. This enables KBF SSO login, protected uploads, and per-user access to generated outputs.
+>
+> For Gemini-first deployment, set the same Gemini API key into both `RAG_LLM_API_KEY` and `IMAGE_GEN_API_KEY`.
 
 ### 2. Command Line Usage
 
@@ -292,15 +294,18 @@ outputs/
 
 ### Image Generation Providers
 
+- Text stages (`RAG`, `summary`, `plan`) default to the native Gemini REST API through `GOOGLE_GENAI_BASE_URL="https://generativelanguage.googleapis.com/v1beta"` and `LLM_MODEL="gemini-3-flash-preview"`.
 - Set `IMAGE_GEN_PROVIDER` in `paper2slides/.env` to choose the backend:
-  - `openrouter` (default): uses `IMAGE_GEN_API_KEY`, `IMAGE_GEN_BASE_URL`, and `IMAGE_GEN_MODEL` (default `google/gemini-3-pro-image-preview`)
-  - `google`: uses the official Gemini API at `GOOGLE_GENAI_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta`), `IMAGE_GEN_API_KEY`, `IMAGE_GEN_MODEL` (default `models/gemini-3-pro-image-preview`, must be image-capable), and `IMAGE_GEN_RESPONSE_MIME_TYPE` (default `text/plain`; use text types if your model does not support image responses)
-- Reference figures are sent as inline data when supported (Google) or as `image_url` attachments (OpenRouter).
+  - `google` (default): uses the official Gemini API at `GOOGLE_GENAI_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta`) with `IMAGE_GEN_API_KEY` and `IMAGE_GEN_MODEL` (default `gemini-3.1-flash-image-preview`). For native Gemini image generation, leave `IMAGE_GEN_RESPONSE_MIME_TYPE` empty.
+  - `openrouter`: uses `IMAGE_GEN_API_KEY`, `IMAGE_GEN_BASE_URL`, and `IMAGE_GEN_MODEL`
+  - `openai`: uses `IMAGE_GEN_API_KEY`, `IMAGE_GEN_BASE_URL`, `IMAGE_GEN_MODEL`, and optional `IMAGE_GEN_RESPONSE_MODEL`
+- Native Gemini image aspect ratio can be controlled with `IMAGE_GEN_ASPECT_RATIO`, `SLIDE_IMAGE_ASPECT_RATIO`, and `POSTER_IMAGE_ASPECT_RATIO`.
+- Reference figures are sent as inline data when supported (Google) or as `image_url` attachments (OpenRouter/OpenAI).
 
 ### Image Generation Notes
 
 > [!TIP]
-> By default Paper2Slides uses `gemini-3-pro-image-preview` (OpenRouter) for image generation; you can switch to an image-capable Google Gemini model (e.g., `models/gemini-1.5-flash`) via `IMAGE_GEN_PROVIDER=google`. Key findings:
+> By default Paper2Slides uses the official Google Gemini image API with `gemini-3.1-flash-image-preview` and `16:9` aspect ratio defaults for both slides and posters. Key findings:
 > 
 > - **Mood Keywords**: Words like "warm", "elegant", "vibrant" strongly influence the overall color palette
 > - **Layout vs Style**: Fine-grained *layout* instructions ground well; fine-grained *element styling* does not

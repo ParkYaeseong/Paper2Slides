@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .config import GenerationInput
 from .content_planner import ContentPlan, Section
+from ..llm import DEFAULT_GEMINI_TEXT_MODEL, create_text_gemini_client
 from ..prompts.image_generation import (
     STYLE_PROCESS_PROMPT,
     FORMAT_POSTER,
@@ -61,9 +62,10 @@ class ProcessedStyle:
     error: Optional[str] = None
 
 
-def process_custom_style(client: OpenAI, user_style: str, model: str = None) -> ProcessedStyle:
+def process_custom_style(user_style: str, client=None, model: str = None) -> ProcessedStyle:
     """Process user's custom style request with LLM."""
-    model = model or os.getenv("LLM_MODEL", "openai/gpt-4o-mini")
+    model = model or os.getenv("LLM_MODEL", DEFAULT_GEMINI_TEXT_MODEL)
+    client = client or create_text_gemini_client()
     
     try:
         response = client.chat.completions.create(
@@ -96,7 +98,7 @@ class ImageGenerator:
         response_mime_type: Optional[str] = None,
         google_api_base_url: Optional[str] = None,
     ):
-        self.provider = (provider or os.getenv("IMAGE_GEN_PROVIDER", "openrouter")).lower()
+        self.provider = (provider or os.getenv("IMAGE_GEN_PROVIDER", "google")).lower()
         self.api_key = api_key or os.getenv("IMAGE_GEN_API_KEY", "")
         self.base_url = base_url or os.getenv("IMAGE_GEN_BASE_URL", "")
         self.google_api_base_url = (google_api_base_url or os.getenv("GOOGLE_GENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")).rstrip("/")
@@ -108,8 +110,7 @@ class ImageGenerator:
         
         if not self.model:
             if self.provider == "google":
-                # Official Gemini API image-capable default
-                self.model = "models/gemini-1.5-flash"
+                self.model = "gemini-3.1-flash-image-preview"
             elif self.provider == "openai":
                 self.model = "gpt-image-1"
             else:
@@ -127,7 +128,7 @@ class ImageGenerator:
                 if self.model and not self._is_openai_image_model(self.model):
                     self.response_model = self.model
                 else:
-                    self.response_model = os.getenv("LLM_MODEL", "gpt-5")
+                    self.response_model = "gpt-4.1"
         elif self.provider == "google":
             self.client = None
         else:
@@ -165,7 +166,7 @@ class ImageGenerator:
         # Process custom style with LLM if needed
         processed_style = None
         if style_name == "custom" and custom_style:
-            processed_style = process_custom_style(self.client, custom_style)
+            processed_style = process_custom_style(custom_style, client=self.client)
             if not processed_style.valid:
                 raise ValueError(f"Invalid custom style: {processed_style.error}")
         
@@ -190,7 +191,13 @@ class ImageGenerator:
         )
         ref_images = [] if self.text_overlay else images
         size_override = self._get_size_override("poster")
-        image_data, mime_type = self._call_model(prompt, ref_images, size_override=size_override)
+        aspect_ratio_override = self._get_aspect_ratio_override("poster")
+        image_data, mime_type = self._call_model(
+            prompt,
+            ref_images,
+            size_override=size_override,
+            aspect_ratio_override=aspect_ratio_override,
+        )
         return [GeneratedImage(section_id="poster", image_data=image_data, mime_type=mime_type)]
     
     def _generate_slides(self, plan, style_name, processed_style: Optional[ProcessedStyle], all_sections_md, figure_images, max_workers: int, save_callback=None) -> List[GeneratedImage]:
@@ -230,7 +237,13 @@ class ImageGenerator:
             if not self.text_overlay:
                 reference_images.extend(section_images)
             size_override = self._get_size_override("slides")
-            image_data, mime_type = self._call_model(prompt, reference_images, size_override=size_override)
+            aspect_ratio_override = self._get_aspect_ratio_override("slides")
+            image_data, mime_type = self._call_model(
+                prompt,
+                reference_images,
+                size_override=size_override,
+                aspect_ratio_override=aspect_ratio_override,
+            )
             
             # Save 2nd slide (i=1) as style reference
             if i == 1:
@@ -270,7 +283,13 @@ class ImageGenerator:
                 if not self.text_overlay:
                     reference_images.extend(section_images)
                 size_override = self._get_size_override("slides")
-                image_data, mime_type = self._call_model(prompt, reference_images, size_override=size_override)
+                aspect_ratio_override = self._get_aspect_ratio_override("slides")
+                image_data, mime_type = self._call_model(
+                    prompt,
+                    reference_images,
+                    size_override=size_override,
+                    aspect_ratio_override=aspect_ratio_override,
+                )
                 return i, GeneratedImage(section_id=section.id, image_data=image_data, mime_type=mime_type)
             
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -456,10 +475,20 @@ class ImageGenerator:
                 used_ids.add(ref.figure_id)
         return [img for img in figure_images if img.get("figure_id") in used_ids]
     
-    def _call_model(self, prompt: str, reference_images: List[dict], size_override: Optional[str] = None) -> tuple:
+    def _call_model(
+        self,
+        prompt: str,
+        reference_images: List[dict],
+        size_override: Optional[str] = None,
+        aspect_ratio_override: Optional[str] = None,
+    ) -> tuple:
         """Call image generation provider based on configuration."""
         if self.provider == "google":
-            return self._call_model_google(prompt, reference_images)
+            return self._call_model_google(
+                prompt,
+                reference_images,
+                aspect_ratio_override=aspect_ratio_override,
+            )
         if self.provider == "openai":
             return self._call_model_openai(prompt, reference_images, size_override=size_override)
         return self._call_model_openrouter(prompt, reference_images)
@@ -470,6 +499,13 @@ class ImageGenerator:
         if output_type == "poster":
             return os.getenv("POSTER_IMAGE_SIZE") or os.getenv("IMAGE_GEN_SIZE")
         return os.getenv("IMAGE_GEN_SIZE")
+
+    def _get_aspect_ratio_override(self, output_type: str) -> Optional[str]:
+        if output_type == "slides":
+            return os.getenv("SLIDE_IMAGE_ASPECT_RATIO") or os.getenv("IMAGE_GEN_ASPECT_RATIO")
+        if output_type == "poster":
+            return os.getenv("POSTER_IMAGE_ASPECT_RATIO") or os.getenv("IMAGE_GEN_ASPECT_RATIO")
+        return os.getenv("IMAGE_GEN_ASPECT_RATIO")
 
     def _call_model_openai(self, prompt: str, reference_images: List[dict], size_override: Optional[str] = None) -> tuple:
         """Call OpenAI Responses API image generation tool with optional references."""
@@ -615,7 +651,12 @@ class ImageGenerator:
         
         raise RuntimeError("Image generation failed after all retry attempts")
     
-    def _call_model_google(self, prompt: str, reference_images: List[dict]) -> tuple:
+    def _call_model_google(
+        self,
+        prompt: str,
+        reference_images: List[dict],
+        aspect_ratio_override: Optional[str] = None,
+    ) -> tuple:
         """Call the official Google Gemini API for image generation."""
         logger = logging.getLogger(__name__)
         max_retries = 3
@@ -624,19 +665,17 @@ class ImageGenerator:
         model_name = self.model if self.model.startswith("models/") else f"models/{self.model}"
         url = f"{self.google_api_base_url}/{model_name}:generateContent"
         
-        wants_image = self.response_mime_type.lower().startswith("image/")
         model_key = model_name.split("/", 1)[-1]
         image_capable_prefixes = (
-            "gemini-1.5-flash",
-            "gemini-1.5-pro",
-            "gemini-1.5-flash-8b",
-            "gemini-2.0-flash",
+            "gemini-2.5-flash-image",
+            "gemini-3.1-flash-image-preview",
+            "gemini-3-pro-image-preview",
         )
-        if wants_image and not model_key.startswith(image_capable_prefixes):
+        if not model_key.startswith(image_capable_prefixes):
             raise ValueError(
                 f"Model '{model_name}' does not support image responses with the Google Gemini API. "
-                "Use an image-capable model such as 'models/gemini-1.5-flash' (or -8b/pro/2.0-flash) "
-                "or change IMAGE_GEN_RESPONSE_MIME_TYPE to a text type."
+                "Use an image-capable model such as 'models/gemini-2.5-flash-image' "
+                "or 'models/gemini-3.1-flash-image-preview'."
             )
         
         # Compose prompt parts with optional inline reference images
@@ -654,10 +693,14 @@ class ImageGenerator:
                     }
                 })
         
-        payload = {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"responseMimeType": self.response_mime_type},
-        }
+        generation_config = {}
+        aspect_ratio = aspect_ratio_override or os.getenv("IMAGE_GEN_ASPECT_RATIO")
+        if aspect_ratio:
+            generation_config["imageConfig"] = {"aspectRatio": aspect_ratio}
+
+        payload = {"contents": [{"role": "user", "parts": parts}]}
+        if generation_config:
+            payload["generationConfig"] = generation_config
         
         for attempt in range(max_retries):
             try:
@@ -699,7 +742,12 @@ class ImageGenerator:
                         try:
                             decoded = base64.b64decode(text_data, validate=True)
                             logger.info("Image generation successful (Google Gemini, text base64 payload)")
-                            return decoded, self.response_mime_type
+                            fallback_mime_type = (
+                                self.response_mime_type
+                                if self.response_mime_type.startswith("image/")
+                                else "image/png"
+                            )
+                            return decoded, fallback_mime_type
                         except Exception:
                             continue
                 
