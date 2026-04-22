@@ -24,3 +24,8 @@ uvicorn[standard]==0.38.0
 python-multipart==0.0.20
 pydantic==2.12.3
 python-jose[cryptography]>=3.4.0
+# ppt-master dependencies
+python-pptx>=0.6.21
+svglib>=1.5.0
+reportlab>=4.0.0
+beautifulsoup4>=4.12.0

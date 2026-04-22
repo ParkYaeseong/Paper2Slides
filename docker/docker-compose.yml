@@ -12,12 +12,16 @@ services:
     ports:
       # Avoid conflict with existing local 8000 (surrealdb)
       - "127.0.0.1:18000:8000"
+    env_file:
+      - ../paper2slides/.env
     volumes:
       - ../outputs:/app/outputs
       - ../sources/uploads:/app/sources/uploads
       - ../paper2slides/.env:/app/paper2slides/.env
+      - /opt/kbf-llm-usage/sdk/python:/opt/kbf-llm-usage/sdk/python:ro
     environment:
       - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app:/opt/kbf-llm-usage/sdk/python
     restart: unless-stopped
     networks:
       - paper2slides-network

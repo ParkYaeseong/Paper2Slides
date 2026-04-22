@@ -1,8 +1,10 @@
 import asyncio
 import os
+import numpy as np
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from uuid import uuid4
 
 import requests
 
@@ -10,6 +12,7 @@ import requests
 DEFAULT_GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3-flash-preview"
 DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+_usage_tracker = None
 
 
 @dataclass
@@ -26,6 +29,54 @@ class _GeminiChoice:
 class GeminiChatCompletion:
     choices: List[_GeminiChoice]
     raw_response: Dict[str, Any]
+
+
+class _NoOpUsageTracker:
+    def track_event(self, payload: Dict[str, Any]) -> None:
+        return None
+
+    def track_openai_response(self, **kwargs: Any) -> None:
+        return None
+
+    def track_gemini_response(self, **kwargs: Any) -> None:
+        return None
+
+
+def _get_usage_tracker():
+    global _usage_tracker
+    if _usage_tracker is not None:
+        return _usage_tracker
+
+    try:
+        from kbf_llm_usage import KbfLlmUsageClient
+    except ImportError:
+        _usage_tracker = _NoOpUsageTracker()
+    else:
+        _usage_tracker = KbfLlmUsageClient.from_env(
+            service_id="paper2slides",
+            service_name="Paper2Slides",
+        )
+    return _usage_tracker
+
+
+def _build_request_id(prefix: str) -> str:
+    return f"{prefix}-{uuid4()}"
+
+
+def _sum_usage_metadata(raw_responses: List[Dict[str, Any]]) -> Dict[str, int]:
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "cached_input_tokens": 0,
+    }
+    for raw_response in raw_responses:
+        usage = raw_response.get("usageMetadata") or {}
+        totals["input_tokens"] += int(usage.get("promptTokenCount") or 0)
+        totals["output_tokens"] += int(usage.get("candidatesTokenCount") or 0)
+        totals["total_tokens"] += int(usage.get("totalTokenCount") or 0)
+        totals["cached_input_tokens"] += int(usage.get("cachedContentTokenCount") or 0)
+    return totals
 
 
 def _normalize_api_base_url(api_base_url: Optional[str] = None) -> str:
@@ -249,6 +300,7 @@ def gemini_complete(
     api_base_url: Optional[str] = None,
     **kwargs: Any,
 ) -> str:
+    request_id = kwargs.pop("request_id", _build_request_id("gemini-chat"))
     client = create_text_gemini_client(api_key=api_key, api_base_url=api_base_url)
     response = client.chat.completions.create(
         model=model,
@@ -257,6 +309,17 @@ def gemini_complete(
         max_completion_tokens=kwargs.get("max_completion_tokens"),
         temperature=kwargs.get("temperature"),
         response_format=kwargs.get("response_format"),
+    )
+    _get_usage_tracker().track_gemini_response(
+        raw_response=response.raw_response,
+        operation="chat",
+        request_id=request_id,
+        model=model,
+        route="paper2slides.llm.gemini_native.gemini_complete",
+        meta={
+            "has_system_prompt": bool(system_prompt),
+            "history_message_count": len(history_messages or []),
+        },
     )
     return response.choices[0].message.content
 
@@ -298,6 +361,7 @@ def gemini_embed_texts(
     resolved_api_key = api_key or os.getenv("RAG_LLM_API_KEY", "")
     if not resolved_api_key:
         raise ValueError("Gemini API key is required.")
+    request_id = _build_request_id("gemini-embed")
 
     base_url = _normalize_api_base_url(api_base_url)
     headers = {
@@ -306,6 +370,7 @@ def gemini_embed_texts(
     }
 
     embeddings: List[List[float]] = []
+    raw_responses: List[Dict[str, Any]] = []
     for text in texts:
         payload: Dict[str, Any] = {"content": {"parts": [{"text": text}]}}
         if task_type:
@@ -321,8 +386,31 @@ def gemini_embed_texts(
         )
         _raise_for_status(response)
         raw_response = response.json()
+        raw_responses.append(raw_response)
         embeddings.append(raw_response.get("embedding", {}).get("values", []))
-    return embeddings
+
+    if raw_responses:
+        totals = _sum_usage_metadata(raw_responses)
+        _get_usage_tracker().track_event(
+            {
+                "provider": "google",
+                "model": model,
+                "operation": "embedding",
+                "status": "success",
+                "request_id": request_id,
+                "input_tokens": totals["input_tokens"],
+                "output_tokens": totals["output_tokens"],
+                "total_tokens": totals["total_tokens"],
+                "cached_input_tokens": totals["cached_input_tokens"],
+                "route": "paper2slides.llm.gemini_native.gemini_embed_texts",
+                "meta": {
+                    "batch_size": len(embeddings),
+                    "task_type": task_type,
+                    "output_dimensionality": output_dimensionality,
+                },
+            }
+        )
+    return [np.array(e) for e in embeddings]
 
 
 async def gemini_embed(

@@ -1,9 +1,10 @@
 import React, { useState } from 'react'
-import { FileText, Download, File, ChevronDown, ChevronRight, Presentation, Image as ImageIcon } from 'lucide-react'
+import { FileText, Download, File, ChevronDown, ChevronRight, Presentation, Image as ImageIcon, Loader2 } from 'lucide-react'
 import { getOutputDownloadUrl } from '../lib/output-links'
 
 const HistoryPanel = ({ history, uploadedDocuments, onSelectFile, onSelectHistoryItem }) => {
   const [expandedItems, setExpandedItems] = useState({})
+  const [exportingItems, setExportingItems] = useState({})
   const [activeTab, setActiveTab] = useState('history') // 'history' or 'documents'
 
   const toggleExpand = (id) => {
@@ -143,15 +144,67 @@ const HistoryPanel = ({ history, uploadedDocuments, onSelectFile, onSelectHistor
                           </div>
                         </div>
                         {getOutputDownloadUrl(item) && (
-                          <a
-                            href={getOutputDownloadUrl(item)}
-                            download
-                            onClick={(e) => e.stopPropagation()}
-                            className="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex-shrink-0"
-                            title="Download"
-                          >
-                            <Download className="w-4 h-4 text-gray-600 dark:text-gray-400" />
-                          </a>
+                          <div className="flex items-center gap-1">
+                            <a
+                              href={getOutputDownloadUrl(item)}
+                              download
+                              onClick={(e) => e.stopPropagation()}
+                              className="p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex-shrink-0 text-blue-600"
+                              title="Download PDF/Image"
+                            >
+                              <Download className="w-4 h-4" />
+                            </a>
+                            {(item.outputType === 'slides' || item.outputType === 'poster') && (
+                              <button
+                                type="button"
+                                disabled={exportingItems[item.id]}
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  try {
+                                    setExportingItems(prev => ({ ...prev, [item.id]: true }));
+                                    let actualSessionId = item.sessionId;
+                                    if (!actualSessionId) {
+                                      const url = getOutputDownloadUrl(item) || '';
+                                      const match = url.match(/\/api\/(outputs|download)\/([^/]+)/);
+                                      actualSessionId = match ? match[2] : item.id;
+                                    }
+                                    
+                                    const res = await fetch(`/api/sessions/${actualSessionId}/export-pptx`, {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' }
+                                    });
+                                    if (!res.ok) throw new Error('Failed to generate PPTX');
+                                    const data = await res.json();
+                                    if (data.ppt_download_url) {
+                                      const link = document.createElement('a');
+                                      link.href = data.ppt_download_url;
+                                      link.download = 'presentation.pptx';
+                                      document.body.appendChild(link);
+                                      link.click();
+                                      document.body.removeChild(link);
+                                    }
+                                  } catch (err) {
+                                    console.error('Export failed:', err);
+                                    alert('Failed to generate editable PPTX.');
+                                  } finally {
+                                    setExportingItems(prev => ({ ...prev, [item.id]: false }));
+                                  }
+                                }}
+                                className={`p-1.5 rounded transition-colors flex-shrink-0 ${
+                                  exportingItems[item.id] 
+                                    ? 'text-emerald-400 cursor-not-allowed' 
+                                    : 'hover:bg-emerald-100 dark:hover:bg-emerald-900/30 text-emerald-600'
+                                }`}
+                                title="Export Editable PPTX"
+                              >
+                                {exportingItems[item.id] ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Presentation className="w-4 h-4" />
+                                )}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

@@ -369,7 +369,12 @@ async def run_rag_stage(base_dir: Path, config: Dict) -> Dict:
                 show_progress=True
             )
             
-            logger.info(f"  Indexing completed: {batch_result.get('successful_rag_files', 0)} successful, {batch_result.get('failed_rag_files', 0)} failed")
+            successful_count = batch_result.get('successful_rag_files', 0)
+            failed_count = batch_result.get('failed_rag_files', 0)
+            logger.info(f"  Indexing completed: {successful_count} successful, {failed_count} failed")
+            
+            if successful_count == 0:
+                raise ValueError(f"RAG indexing failed: 0 files indexed successfully. {failed_count} files failed.")
             
             # Collect markdown paths from parser output
             md_files = list(output_dir.rglob("*.md"))

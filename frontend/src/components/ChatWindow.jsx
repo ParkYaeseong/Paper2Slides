@@ -3,7 +3,7 @@ import MessageList from './MessageList'
 import MessageInput from './MessageInput'
 import ConversationList from './ConversationList'
 import ConfigPanel from './ConfigPanel'
-import { PanelLeftOpen, FileText, Download, Eye, X } from 'lucide-react'
+import { PanelLeftOpen, FileText, Download, Eye, X, Loader2 } from 'lucide-react'
 import { downloadProtectedAsset } from '../lib/protected-assets'
 import { getOutputDownloadUrl, normalizeOutputUrls, normalizeStoredOutput } from '../lib/output-links'
 
@@ -65,6 +65,7 @@ const ChatWindow = ({
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [currentWorkflow, setCurrentWorkflow] = useState(null) // Now includes conversationId
   const [previewFile, setPreviewFile] = useState(null)
+  const [exportingPptx, setExportingPptx] = useState(false)
   const messagesEndRef = useRef(null)
   const abortControllerRef = useRef(null)
   
@@ -1410,19 +1411,59 @@ const ChatWindow = ({
                     hour12: true 
                   })}
                 </div>
-                {getOutputDownloadUrl(output) && (
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadAsset(
-                      getOutputDownloadUrl(output),
-                      output.outputType === 'poster' ? 'poster.png' : 'slides.pdf'
-                    )}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white text-xs rounded-lg transition-all"
-                  >
-                    <Download className="w-3 h-3" />
-                    Download
-                  </button>
-                )}
+                  {getOutputDownloadUrl(output) && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadAsset(
+                        getOutputDownloadUrl(output),
+                        output.outputType === 'poster' ? 'poster.png' : 'slides.pdf'
+                      )}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-500 to-sky-500 hover:from-blue-600 hover:to-sky-600 text-white text-xs rounded-lg transition-all"
+                    >
+                      <Download className="w-3 h-3" />
+                      Download {output.outputType === 'poster' ? 'Image' : 'PDF'}
+                    </button>
+                  )}
+                  {(output.outputType === 'slides' || output.outputType === 'poster') && (
+                    <button
+                      type="button"
+                      disabled={exportingPptx}
+                      onClick={async () => {
+                        try {
+                          setExportingPptx(true);
+                          const conv = conversations.find(c => c.id === currentConversationId);
+                          const actualSessionId = output.sessionId || (conv ? getConversationSessionId(conv) : null) || currentConversationId;
+                          const res = await fetch(`/api/sessions/${actualSessionId}/export-pptx`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' }
+                          });
+                          if (!res.ok) throw new Error('Failed to generate PPTX');
+                          const data = await res.json();
+                          if (data.ppt_download_url) {
+                            handleDownloadAsset(data.ppt_download_url, 'presentation.pptx');
+                          }
+                        } catch (err) {
+                          console.error('Export failed:', err);
+                          alert('Failed to generate editable PPTX.');
+                        } finally {
+                          setExportingPptx(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 disabled:from-emerald-400 disabled:to-teal-400 text-white text-xs rounded-lg transition-all disabled:cursor-not-allowed"
+                    >
+                      {exportingPptx ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Exporting...
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3 h-3" />
+                          Export PPTX
+                        </>
+                      )}
+                    </button>
+                  )}
               </div>
             ))}
           </div>

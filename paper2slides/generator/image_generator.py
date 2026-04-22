@@ -14,6 +14,7 @@ from typing import List, Optional
 import requests
 from openai import OpenAI
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from uuid import uuid4
 
 from .config import GenerationInput
 from .content_planner import ContentPlan, Section
@@ -41,6 +42,7 @@ NO_TEXT_HINT = (
     "Leave clean blank areas for text and labels to be added later. "
     "Use abstract shapes/icons only. No people or medical imagery."
 )
+_usage_tracker = None
 
 
 @dataclass
@@ -60,6 +62,38 @@ class ProcessedStyle:
     decorations: str      # e.g., "subtle grid pattern" or ""
     valid: bool
     error: Optional[str] = None
+
+
+class _NoOpUsageTracker:
+    def track_event(self, payload) -> None:
+        return None
+
+    def track_openai_response(self, **kwargs) -> None:
+        return None
+
+    def track_gemini_response(self, **kwargs) -> None:
+        return None
+
+
+def _get_usage_tracker():
+    global _usage_tracker
+    if _usage_tracker is not None:
+        return _usage_tracker
+
+    try:
+        from kbf_llm_usage import KbfLlmUsageClient
+    except ImportError:
+        _usage_tracker = _NoOpUsageTracker()
+    else:
+        _usage_tracker = KbfLlmUsageClient.from_env(
+            service_id="paper2slides",
+            service_name="Paper2Slides",
+        )
+    return _usage_tracker
+
+
+def _build_request_id(prefix: str) -> str:
+    return f"{prefix}-{uuid4()}"
 
 
 def process_custom_style(user_style: str, client=None, model: str = None) -> ProcessedStyle:
@@ -510,6 +544,7 @@ class ImageGenerator:
     def _call_model_openai(self, prompt: str, reference_images: List[dict], size_override: Optional[str] = None) -> tuple:
         """Call OpenAI Responses API image generation tool with optional references."""
         logger = logging.getLogger(__name__)
+        request_id = _build_request_id("image-openai")
 
         tool = {"type": "image_generation"}
         size = size_override or os.getenv("IMAGE_GEN_SIZE")
@@ -573,6 +608,21 @@ class ImageGenerator:
             else:
                 mime_type = self.response_mime_type if self.response_mime_type.startswith("image/") else "image/png"
 
+            _get_usage_tracker().track_openai_response(
+                response=response,
+                operation="image_generation",
+                request_id=request_id,
+                model=getattr(response, "model", None) or self.response_model,
+                route="paper2slides.generator.image_generator._call_model_openai",
+                meta={
+                    "image_model": self.model,
+                    "reference_image_count": len(reference_images),
+                    "size": size,
+                    "quality": quality,
+                    "background": background,
+                    "output_format": tool.get("output_format"),
+                },
+            )
             return base64.b64decode(b64), mime_type
         except Exception as e:
             logger.error(f"OpenAI image generation error: {str(e)}")
@@ -659,6 +709,7 @@ class ImageGenerator:
     ) -> tuple:
         """Call the official Google Gemini API for image generation."""
         logger = logging.getLogger(__name__)
+        request_id = _build_request_id("image-google")
         max_retries = 3
         retry_delay = 2  # seconds
         
@@ -735,6 +786,17 @@ class ImageGenerator:
                     if inline and inline.get("data"):
                         mime_type = inline.get("mimeType") or self.response_mime_type
                         logger.info("Image generation successful (Google Gemini)")
+                        _get_usage_tracker().track_gemini_response(
+                            raw_response=data,
+                            operation="image_generation",
+                            request_id=request_id,
+                            model=model_key,
+                            route="paper2slides.generator.image_generator._call_model_google",
+                            meta={
+                                "reference_image_count": len(reference_images),
+                                "aspect_ratio": aspect_ratio,
+                            },
+                        )
                         return base64.b64decode(inline["data"]), mime_type
                     
                     text_data = part.get("text")
@@ -746,6 +808,17 @@ class ImageGenerator:
                                 self.response_mime_type
                                 if self.response_mime_type.startswith("image/")
                                 else "image/png"
+                            )
+                            _get_usage_tracker().track_gemini_response(
+                                raw_response=data,
+                                operation="image_generation",
+                                request_id=request_id,
+                                model=model_key,
+                                route="paper2slides.generator.image_generator._call_model_google",
+                                meta={
+                                    "reference_image_count": len(reference_images),
+                                    "aspect_ratio": aspect_ratio,
+                                },
                             )
                             return decoded, fallback_mime_type
                         except Exception:

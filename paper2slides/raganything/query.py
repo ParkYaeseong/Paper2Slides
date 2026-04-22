@@ -553,6 +553,8 @@ class QueryMixin:
         )
 
         # First, let's see what matches we find
+        if not prompt:
+            return enhanced_prompt, 0
         matches = re.findall(image_path_pattern, prompt)
         self.logger.info(f"Found {len(matches)} image path matches in prompt")
 
