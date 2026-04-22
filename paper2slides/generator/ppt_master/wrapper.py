@@ -152,10 +152,11 @@ def generate_editable_ppt(session_id: str, slide_data_list: List[Dict[str, Any]]
         if res.stdout:
             print(res.stdout)
     except subprocess.CalledProcessError as e:
-        print(f"finalize_svg failed (exit code {e.returncode})")
+        print(f"finalize_svg finished with warnings/errors (exit code {e.returncode})")
         if e.stdout: print(f"STDOUT: {e.stdout}")
         if e.stderr: print(f"STDERR: {e.stderr}")
-        return None
+        print("Continuing anyway; some SVGs may not be fully finalized.")
+        # Do not return None here
         
     # 5. Run svg -> pptx converter
     print("Running svg_to_pptx.py...")
@@ -171,10 +172,11 @@ def generate_editable_ppt(session_id: str, slide_data_list: List[Dict[str, Any]]
         if res.stdout:
             print(res.stdout)
     except subprocess.CalledProcessError as e:
-        print(f"svg_to_pptx failed (exit code {e.returncode})")
+        print(f"svg_to_pptx finished with warnings/errors (exit code {e.returncode})")
         if e.stdout: print(f"STDOUT: {e.stdout}")
         if e.stderr: print(f"STDERR: {e.stderr}")
-        return None
+        print("Continuing to check if a partial PPTX was generated...")
+        # Do not return None here; proceed to check if the file was created.
         
     # 6. Find and return the generated PPTX file
     if not exports_dir.exists():
